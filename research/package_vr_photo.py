@@ -64,7 +64,7 @@ def main():
         files[Path("WATER-DIAGNOSTIC.md")] = research / "README-water-diagnostic.md"
     if args.portable:
         files[Path("requirements.txt")] = root / "requirements.txt"
-        for filename in ("setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
+        for filename in ("Install.cmd", "setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
                          "build_combine_comparison.py", "prepare_vr_address_assets.py"):
             files[Path(filename)] = research / filename
     else:
@@ -107,6 +107,7 @@ settings = Settings(launcher.MOD / 'photo_settings.json')
 assets = root / (launcher.STOCK_EFFECTS + '.completed')
 if (root/'setup_photo.py').is_file():
     import setup_photo
+    assert (root/'Install.cmd').is_file()
     assert not assets.exists() and not (launcher.MOD/'assets').exists()
 else:
     assert photo_address.ASSETS.resolve() == (launcher.MOD / 'assets').resolve()

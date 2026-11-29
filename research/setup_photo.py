@@ -95,9 +95,24 @@ def install_assets(game, generated, glyphs):
         (glyphs / name).replace(target / name)
 
 
+def show_launch_option(python, *, copy=False):
+    option = f'"{python.with_name("pythonw.exe")}" "{ROOT / "start_steam_photo.py"}" %command%'
+    print("\nSteam launch option:")
+    print(option)
+    if copy:
+        try:
+            clip = Path(os.environ["SystemRoot"]) / "System32/clip.exe"
+            subprocess.run([clip], input=option.encode("utf-16"), check=True)
+        except (OSError, KeyError, subprocess.CalledProcessError):
+            print("Clipboard unavailable. Copy the launch option printed above.")
+        else:
+            print("Steam launch option copied to the clipboard.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, help="No Man's Sky installation directory")
+    parser.add_argument("--copy-launch-option", action="store_true", help="Copy the Steam launch option")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 11) or struct.calcsize("P") != 8:
         parser.error("Run this setup using 64-bit Windows Python 3.11.")
@@ -112,8 +127,7 @@ def main():
             install_assets(game, generated, glyphs)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Setup failed: {error}\n")
-    print("\nSteam launch option:")
-    print(f'"{python.with_name("pythonw.exe")}" "{ROOT / "start_steam_photo.py"}" %command%')
+    show_launch_option(python, copy=args.copy_launch_option)
 
 
 if __name__ == "__main__":

@@ -23,16 +23,15 @@ Windows Steam版・内部ビルド186923用です。マルチプレイ設定の�
 
 ## Windowsでの導入
 
-1. ゲームを終了し、配布ZIPを専用フォルダーに展開します。Windows用64ビットPython 3.11で、展開先から次を実行します。
+1. ゲームを終了し、配布ZIPを専用フォルダーに展開します。Windows用64ビットPython 3.11を用意します。
+2. 展開先の `Install.cmd` をダブルクリックします。依存関係とゲーム由来の素材が準備され、Steamの起動オプションがクリップボードに入ります。
+3. Steamのゲームプロパティの「起動オプション」に貼り付け、SteamVRで起動します。手動でコピーする場合は、セットアップのウィンドウに表示されたオプションを使えます。起動記録は展開先の `vr_photo/logs` に残ります。
 
-   ```powershell
-   py -3.11 setup_photo.py
-   ```
+ゲームのインストール先を自動検出できない場合は、展開先で次を実行します。
 
-   Steamライブラリを検出できなければ、`--game "D:\SteamLibrary\steamapps\common\No Man's Sky"` のように指定します。
-
-2. セットアップが表示したコマンドを、Steamのゲームプロパティの「起動オプション」に貼り付けます。
-3. SteamVRで起動します。起動記録は展開先の `vr_photo/logs` に残ります。
+```powershell
+py -3.11 setup_photo.py --game "D:\SteamLibrary\steamapps\common\No Man's Sky" --copy-launch-option
+```
 
 既存のローカル開発ZIPを使う場合は、準備済みの `NMSVR_PhotoStockEffects_186686.completed` フォルダーをゲームの `GAMEDATA` に置き、撮影用のPython環境で `start_steam_photo.py` を指定します。
 
