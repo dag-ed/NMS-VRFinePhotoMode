@@ -16,7 +16,7 @@ use crate::{
     capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
     hooks::{self, Hook},
     memory,
-    optics::DOF_VARIABLE,
+    optics::{DOF_VARIABLE, FLARE_VARIABLE},
     photo_lens,
     photo_ui::{self, PHOTO_UI},
     render::{self, PHOTO_STAGE, PhotoStage, Scene, Stage},
@@ -117,6 +117,7 @@ struct Trace {
     source: u32,
     stage: Stage,
     focus: i32,
+    lens_flare: bool,
     ticket: DispatchTicket,
 }
 
@@ -486,6 +487,7 @@ impl Capture {
             texture: unsafe { (self.engine.resolve)(view.target, 0) },
             stage,
             focus: photo_lens::focus().selector(),
+            lens_flare: photo_lens::lens_flare(),
             ticket: DispatchTicket::new(now),
         });
         self.refresh_dispatch_work(&state, now);
@@ -649,10 +651,15 @@ impl Capture {
             && matches_target(trace.scene + PHOTO_UI + 0x70, trace.target, trace.source)
         {
             let (source, stage) = (trace.source, trace.stage);
-            if source != stage.pipeline
-                && let Some(index) = engine.variable_index(stage.pipeline, DOF_VARIABLE)
-            {
-                engine.set_variable(stage.pipeline, index, trace.focus);
+            if source != stage.pipeline {
+                for (key, value) in [
+                    (DOF_VARIABLE, trace.focus),
+                    (FLARE_VARIABLE, i32::from(trace.lens_flare)),
+                ] {
+                    if let Some(index) = engine.variable_index(stage.pipeline, key) {
+                        engine.set_variable(stage.pipeline, index, value);
+                    }
+                }
             }
             state.executing = state.stage.activate(&mut engine, source, stage).is_ok();
         }

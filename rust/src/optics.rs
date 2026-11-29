@@ -1,4 +1,5 @@
 pub(crate) const DOF_VARIABLE: &str = "NMSPhotoFocus";
+pub(crate) const FLARE_VARIABLE: &str = "NMSPhotoLensFlare";
 pub(crate) const FOCUS_DISTANCES: [f32; 13] = [
     0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 72.0, 100.0,
 ];

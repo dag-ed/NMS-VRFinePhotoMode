@@ -29,6 +29,7 @@ const ROLL: usize = 1;
 const DOF: usize = 2;
 const FOCUS_DISTANCE: usize = 3;
 const FOCUS_WIDTH: usize = 4;
+const LENS_FLARE: usize = 5;
 
 pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
 
@@ -41,7 +42,7 @@ struct OptionSpec {
     default: f32,
 }
 
-const OPTIONS: [OptionSpec; 5] = [
+const OPTIONS: [OptionSpec; 6] = [
     OptionSpec {
         key: b"FIELD_OF_VIEW\0",
         range: PHOTO_FOV_RANGE,
@@ -81,6 +82,14 @@ const OPTIONS: [OptionSpec; 5] = [
         format: 2,
         choices: &FOCUS_WIDTHS,
         default: 4.0,
+    },
+    OptionSpec {
+        key: b"LENS FLARE\0",
+        range: 0.0..=100.0,
+        step: 100.0,
+        format: 1,
+        choices: &[],
+        default: 0.0,
     },
 ];
 
@@ -225,6 +234,10 @@ pub(crate) fn focus() -> Focus {
             .unwrap_or(0),
         width: FOCUS_WIDTHS.iter().position(|v| *v == width).unwrap_or(0),
     }
+}
+
+pub(crate) fn lens_flare() -> bool {
+    value(LENS_FLARE) != 0.0
 }
 
 type Allocate = unsafe extern "system" fn(usize, *const c_char, i32, *const c_char) -> usize;

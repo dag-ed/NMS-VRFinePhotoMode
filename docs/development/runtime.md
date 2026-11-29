@@ -22,6 +22,8 @@ New-Item -ItemType Directory -Path build -Force | Out-Null
 cargo run --manifest-path rust/Cargo.toml --release --locked --bin prepare_renderer -- --banks "$game/GAMEDATA/PCBANKS" build/rust-assets 2560x1440
 ```
 
+被写界深度とレンズフレアの工程はPC用の `PIPELINEDEFERRED.BIN` から取得する。展開済み素材を `--stock` に渡す場合は、このファイルと `PIPELINEDEFERREDVR.BIN` を両方 `PIPELINES` に揃える。生成した撮影専用テンプレートは、次回起動時の撮影解像度更新にも使う。
+
 移植時は旧版の出力を基準に、SPIR-Vなど7ファイルのバイト列、撮影用と基地用のXMLの要素・属性・命令順、グリフPNGの画素、3種のフォントを照合した。同じ比較を行う場合は [当時の比較スクリプト](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/check_rust_assets.py) を旧版のチェックアウトで実行し、Rustの出力、旧版の描画素材、グリフ素材、幅と高さを渡す。旧版の素材を生成したツールは [描画素材](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/build_stock_photo_effects.py) と [グリフ素材](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/prepare_vr_address_assets.py) を参照する。
 
 ## Rust版の描画・保存と導入ZIP
