@@ -15,7 +15,7 @@ use crate::{
     caller::with_caller,
     capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
     hooks::{self, Hook},
-    memory,
+    memory, photo_lens,
     photo_ui::{self, PHOTO_UI},
     render::{self, PHOTO_STAGE, PhotoStage, Scene, Stage},
     settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size},
@@ -468,7 +468,9 @@ impl Capture {
         let pose = origin.and_then(|origin| {
             let bytes = memory::read::<64>(view.pose.cast()).ok()?;
             let matrix = std::array::from_fn(|i| floats(&bytes[i * 16..i * 16 + 16]));
-            Pose(matrix).from_eye(origin)
+            Pose(matrix)
+                .from_eye(origin)
+                .map(|pose| pose.rolled(photo_lens::roll()))
         });
         state.next_shot = state.next_shot.wrapping_add(1);
         let id = state.next_shot;

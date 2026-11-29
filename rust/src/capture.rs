@@ -137,6 +137,19 @@ pub fn portal_glyphs(compact: [u16; 6], planet_index: u16) -> String {
 pub struct Pose(pub [[f32; 4]; 4]);
 
 impl Pose {
+    pub(crate) fn rolled(mut self, degrees: f32) -> Self {
+        if degrees != 0.0 {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            for axis in 0..4 {
+                let right = self.0[0][axis];
+                let up = self.0[1][axis];
+                self.0[0][axis] = cos * right + sin * up;
+                self.0[1][axis] = -sin * right + cos * up;
+            }
+        }
+        self
+    }
+
     pub fn from_eye(self, origin: [f32; 3]) -> Option<Self> {
         if !self.0.iter().flatten().all(|lane| lane.is_finite())
             || !origin
@@ -161,6 +174,21 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roll_rotates_only_the_image_plane() {
+        let original = Pose([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [2.0, 3.0, 4.0, 1.0],
+        ]);
+        assert_eq!(original.rolled(0.0), original);
+        let right = original.rolled(90.0);
+        assert!((right.0[0][1] - 1.0).abs() < 1e-6);
+        assert!((right.0[1][0] + 1.0).abs() < 1e-6);
+        assert_eq!(right.0[2..], original.0[2..]);
+    }
 
     #[test]
     fn tickets_match_at_most_once_after_the_previous_stage_resets() {

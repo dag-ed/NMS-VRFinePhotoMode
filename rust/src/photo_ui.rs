@@ -12,7 +12,7 @@ use std::{
 use crate::{
     hooks::{self, Hook},
     installer::DIMENSIONS,
-    memory, openvr_frame, openvr_input, photo_capture, photo_fov,
+    memory, openvr_frame, openvr_input, photo_capture, photo_lens,
     settings::{Settings, Size},
 };
 
@@ -50,7 +50,7 @@ struct Session {
     settings: Settings,
     active: bool,
     origin: Option<[f32; 3]>,
-    frame_fov: Option<f32>,
+    frame_angles: Option<(f32, f32)>,
     shortcut_status: i32,
     shortcut_retry: Instant,
 }
@@ -118,7 +118,7 @@ impl Game {
         let session = self.session.lock().ok()?;
         let mut settings = session.settings;
         if session.active {
-            settings.vertical_fov = photo_fov::current();
+            settings.vertical_fov = photo_lens::fov();
         }
         Some((settings, session.origin))
     }
@@ -148,19 +148,22 @@ impl Session {
         };
         let visible =
             self.settings.options.show_frame && byte(ui as usize + MENU_HIDDEN) == Some(0);
-        let fov = photo_fov::current();
-        if visible && self.frame_fov != Some(fov) {
-            if unsafe { openvr_frame::show_frame(&origin, fov, self.settings.size.aspect()) } == 0 {
-                self.frame_fov = Some(fov);
+        let angles = (photo_lens::fov(), photo_lens::roll());
+        if visible && self.frame_angles != Some(angles) {
+            if unsafe {
+                openvr_frame::show_frame(&origin, angles.0, self.settings.size.aspect(), angles.1)
+            } == 0
+            {
+                self.frame_angles = Some(angles);
             }
-        } else if !visible && self.frame_fov.is_some() {
+        } else if !visible && self.frame_angles.is_some() {
             self.hide_frame();
         }
     }
 
     fn hide_frame(&mut self) {
         if matches!(openvr_frame::hide_frame(), 0 | 11) {
-            self.frame_fov = None;
+            self.frame_angles = None;
         }
     }
 }
@@ -207,7 +210,7 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
             let _ = session.settings.reload_photo_defaults(&game.config);
             // The original transition has initialized the native editor.
             unsafe {
-                photo_fov::start_session(game.base, ui as usize, session.settings.vertical_fov)
+                photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov)
             };
         }
         if session.origin.is_none() {
@@ -236,7 +239,7 @@ unsafe extern "system" fn reset_photo(ui: *mut c_void) {
         && matches!(integer(ui as usize + STATE), Some(1 | 2))
     {
         // The stock reset refreshes the values of all native rows, including Lens.
-        photo_fov::reset();
+        photo_lens::reset();
     }
     unsafe { original(ui) };
 }
@@ -309,7 +312,7 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
             settings,
             active: false,
             origin: None,
-            frame_fov: None,
+            frame_angles: None,
             shortcut_status: 0,
             shortcut_retry: Instant::now(),
         }),

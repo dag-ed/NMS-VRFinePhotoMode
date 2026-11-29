@@ -8,7 +8,7 @@ mod openvr_frame;
 mod openvr_input;
 mod pause;
 mod photo_capture;
-mod photo_fov;
+mod photo_lens;
 mod photo_ui;
 mod settings_ui;
 mod xinput;

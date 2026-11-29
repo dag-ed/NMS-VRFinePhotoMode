@@ -5,7 +5,7 @@ use std::{
 
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
-use crate::settings::PHOTO_FOV_RANGE;
+use crate::{photo_lens::ROLL_RANGE, settings::PHOTO_FOV_RANGE};
 
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 288;
@@ -82,17 +82,24 @@ fn origin_for_eye() -> Option<(i32, [f32; 3])> {
         .then_some((eye, origin))
 }
 
-fn frame_geometry(origin: [f32; 3], fov: f32, aspect: f32) -> Option<(Matrix, f32, f32)> {
+fn frame_geometry(
+    origin: [f32; 3],
+    fov: f32,
+    aspect: f32,
+    roll: f32,
+) -> Option<(Matrix, f32, f32)> {
     if !origin.iter().all(|v| v.is_finite() && v.abs() <= 0.2)
         || !PHOTO_FOV_RANGE.contains(&fov)
+        || !ROLL_RANGE.contains(&roll)
         || !aspect.is_finite()
         || aspect <= 0.0
     {
         return None;
     }
+    let (sin, cos) = roll.to_radians().sin_cos();
     let matrix = Matrix([
-        [1.0, 0.0, 0.0, origin[0]],
-        [0.0, 1.0, 0.0, origin[1]],
+        [cos, -sin, 0.0, origin[0]],
+        [sin, cos, 0.0, origin[1]],
         [0.0, 0.0, 1.0, origin[2] - DISTANCE],
     ]);
     let width = 2.0 * DISTANCE * (fov.to_radians() * 0.5).tan() * aspect;
@@ -156,11 +163,16 @@ pub(crate) extern "C" fn hide_frame() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn show_frame(origin: *const [f32; 3], fov: f32, aspect: f32) -> i32 {
+pub(crate) unsafe extern "C" fn show_frame(
+    origin: *const [f32; 3],
+    fov: f32,
+    aspect: f32,
+    roll: f32,
+) -> i32 {
     let Some(origin) = (unsafe { origin.as_ref() }) else {
         return -1;
     };
-    let Some((mut matrix, width, texel_aspect)) = frame_geometry(*origin, fov, aspect) else {
+    let Some((mut matrix, width, texel_aspect)) = frame_geometry(*origin, fov, aspect, roll) else {
         return -1;
     };
     let Some(overlay) = (unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }) else {
@@ -170,8 +182,10 @@ pub(crate) unsafe extern "C" fn show_frame(origin: *const [f32; 3], fov: f32, as
         return -1;
     };
     if *handle != 0 {
-        // The eye origin and aspect stay fixed while the finder is visible.
-        let result = unsafe { (overlay.width)(*handle, width) };
+        let mut result = unsafe { (overlay.width)(*handle, width) };
+        if result == 0 {
+            result = unsafe { (overlay.transform)(*handle, 0, &mut matrix) };
+        }
         if result != INVALID_HANDLE {
             return result;
         }
@@ -238,14 +252,26 @@ mod tests {
     #[test]
     fn frame_reproduces_shutter_view_frustum() {
         let (matrix, width, texel_aspect) =
-            frame_geometry([0.03, 0.01, 0.0], 60.0, 16.0 / 9.0).unwrap();
+            frame_geometry([0.03, 0.01, 0.0], 60.0, 16.0 / 9.0, 0.0).unwrap();
         assert_eq!(
             matrix.0,
             [[1., 0., 0., 0.03], [0., 1., 0., 0.01], [0., 0., 1., -2.]]
         );
         assert!((width - 4.0 * (30.0f32.to_radians()).tan() * 16.0 / 9.0).abs() < 1e-5);
         assert_eq!(texel_aspect, 1.0);
-        assert!(frame_geometry([0.03, 0.01, 0.0], 180.0, 1.0).is_none());
+        assert!(frame_geometry([0.03, 0.01, 0.0], 180.0, 1.0, 0.0).is_none());
+        let (rolled, new_width, _) =
+            frame_geometry([0.03, 0.01, 0.0], 60.0, 16.0 / 9.0, 30.0).unwrap();
+        let (sin, cos) = 30.0f32.to_radians().sin_cos();
+        assert_eq!(
+            rolled.0,
+            [
+                [cos, -sin, 0.0, 0.03],
+                [sin, cos, 0.0, 0.01],
+                [0.0, 0.0, 1.0, -2.0]
+            ]
+        );
+        assert_eq!(new_width, width);
         let border = border();
         assert_eq!(border.len(), (WIDTH * HEIGHT) as usize);
         assert_eq!(border[0], 0xef181818);
@@ -258,6 +284,6 @@ mod tests {
         assert_eq!(hide_frame(), 0);
         let mut origin = [0.0; 3];
         assert_eq!(unsafe { photo_eye(&mut origin) }, -1);
-        assert_eq!(unsafe { show_frame(&origin, 60.0, 16.0 / 9.0) }, -1);
+        assert_eq!(unsafe { show_frame(&origin, 60.0, 16.0 / 9.0, 0.0) }, -1);
     }
 }

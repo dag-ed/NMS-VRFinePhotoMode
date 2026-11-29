@@ -17,10 +17,35 @@ const APPEND_OPTION: usize = 0x9bd9e0;
 const GROW_GROUPS: usize = 0x9bfd30;
 const GROUP_CONSTRUCTOR_VTABLE: usize = 0x4b57d60;
 const LENS_KEY: usize = 0x4b597e8;
-const OPTION_KEY: &[u8] = b"FIELD_OF_VIEW\0";
 
 static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
-static CURRENT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
+static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];
+const FOV: usize = 0;
+const ROLL: usize = 1;
+
+pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
+
+struct OptionSpec {
+    key: &'static [u8],
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    format: i32,
+}
+
+const OPTIONS: [OptionSpec; 2] = [
+    OptionSpec {
+        key: b"FIELD_OF_VIEW\0",
+        range: PHOTO_FOV_RANGE,
+        step: 1.0,
+        format: 4,
+    },
+    OptionSpec {
+        key: b"CTRL_BTN_PHOTO_CAMERAROLLRIGHT\0",
+        range: ROLL_RANGE,
+        step: 1.0,
+        format: 4,
+    },
+];
 
 #[repr(C)]
 struct NativeList {
@@ -82,8 +107,8 @@ static GETTER: CallbackTable<Get> = CallbackTable::new(get);
 static SETTER: CallbackTable<Set> = CallbackTable::new(set);
 
 unsafe extern "system" fn copy_callback(source: *const usize, dest: *mut usize) -> *mut usize {
-    // These callbacks are stateless. Their inline object consists of its vtable alone.
-    unsafe { dest.write(source.read()) };
+    // The inline object holds its vtable and an index into the lens settings.
+    unsafe { ptr::copy_nonoverlapping(source, dest, 2) };
     dest
 }
 
@@ -93,24 +118,39 @@ extern "system" fn no_target(_: usize) -> usize {
 
 extern "system" fn destroy_callback(_: usize, _: u8) {}
 
-extern "system" fn get(_: usize) -> f32 {
-    current()
+extern "system" fn get(object: usize) -> f32 {
+    // The native option passes a live copy of the two-word callback object.
+    let index = unsafe { (object as *const usize).add(1).read() };
+    VALUES
+        .get(index)
+        .map_or(0.0, |value| f32::from_bits(value.load(Ordering::Relaxed)))
 }
 
-unsafe extern "system" fn set(_: usize, value: *const f32) {
+unsafe extern "system" fn set(object: usize, value: *const f32) {
     // The native slider passes a pointer to its current float.
+    let index = unsafe { (object as *const usize).add(1).read() };
     let value = unsafe { value.read() };
-    if PHOTO_FOV_RANGE.contains(&value) {
-        CURRENT.store(value.to_bits(), Ordering::Relaxed);
+    if OPTIONS
+        .get(index)
+        .is_some_and(|option| option.range.contains(&value))
+    {
+        VALUES[index].store(value.to_bits(), Ordering::Relaxed);
     }
 }
 
-pub(crate) fn current() -> f32 {
-    f32::from_bits(CURRENT.load(Ordering::Relaxed))
+pub(crate) fn fov() -> f32 {
+    f32::from_bits(VALUES[FOV].load(Ordering::Relaxed))
+}
+
+pub(crate) fn roll() -> f32 {
+    f32::from_bits(VALUES[ROLL].load(Ordering::Relaxed))
 }
 
 pub(crate) fn reset() {
-    CURRENT.store(DEFAULT.load(Ordering::Relaxed), Ordering::Relaxed);
+    VALUES[FOV].store(DEFAULT.load(Ordering::Relaxed), Ordering::Relaxed);
+    for value in &VALUES[FOV + 1..] {
+        value.store(0, Ordering::Relaxed);
+    }
 }
 
 type Allocate = unsafe extern "system" fn(usize, *const c_char, i32, *const c_char) -> usize;
@@ -152,6 +192,42 @@ fn key_matches(address: usize, prefix: &[u8]) -> bool {
     memory::read::<32>(address as *const u8).is_ok_and(|key| key.starts_with(prefix))
 }
 
+unsafe fn append_options(base: usize, group: *mut Group) {
+    let list = unsafe { ptr::addr_of_mut!((*group).options) };
+    let allocate: Allocate = unsafe { std::mem::transmute(base + ALLOCATE) };
+    let construct: ConstructFloat = unsafe { std::mem::transmute(base + CONSTRUCT_FLOAT) };
+    let append: AppendOption = unsafe { std::mem::transmute(base + APPEND_OPTION) };
+    let empty = (base + EMPTY_STRING) as *const c_char;
+    for (index, spec) in OPTIONS.iter().enumerate() {
+        let option = unsafe { allocate(0x100, empty, 0, empty) };
+        if option == 0 {
+            break;
+        }
+        let mut key = [0; 32];
+        key[..spec.key.len()].copy_from_slice(spec.key);
+        let mut getter = Callback::default();
+        let mut setter = Callback::default();
+        let mut enabled = Callback::default();
+        getter.initialize(&GETTER as *const _ as usize, index);
+        setter.initialize(&SETTER as *const _ as usize, index);
+        unsafe {
+            construct(
+                option,
+                &key,
+                *spec.range.start(),
+                *spec.range.end(),
+                spec.step,
+                spec.format,
+                &mut getter,
+                &mut setter,
+                &mut enabled,
+            );
+            // The native list owns the option, including destruction at scene teardown.
+            append(list, &option);
+        }
+    }
+}
+
 /// Call on the native UI thread after entering local VR Photo Mode. The caller
 /// must provide the supported game image and its live Photo Mode editor.
 pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
@@ -172,49 +248,23 @@ pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
     let lens = data + size_of::<Group>();
     if count == 2 && key_matches(lens, b"LENS\0") {
         let options = unsafe { &(*(lens as *const Group)).options };
-        if options.count == 1 && options.data != 0 {
-            let option = unsafe { (options.data as *const usize).read() };
-            if option != 0
-                && memory::read::<8>(option as *const u8)
-                    .is_ok_and(|word| usize::from_le_bytes(word) == base + FLOAT_VTABLE)
-                && key_matches(option + 8, OPTION_KEY)
-            {
-                let refresh: Refresh = unsafe { std::mem::transmute(base + REFRESH_FLOAT) };
-                unsafe { refresh(option) };
+        if options.count as usize <= OPTIONS.len() && options.data != 0 {
+            let refresh: Refresh = unsafe { std::mem::transmute(base + REFRESH_FLOAT) };
+            for (index, spec) in OPTIONS.iter().take(options.count as usize).enumerate() {
+                let option = unsafe { (options.data as *const usize).add(index).read() };
+                if option != 0
+                    && memory::read::<8>(option as *const u8)
+                        .is_ok_and(|word| usize::from_le_bytes(word) == base + FLOAT_VTABLE)
+                    && key_matches(option + 8, spec.key)
+                {
+                    unsafe { refresh(option) };
+                }
             }
         }
         return;
     }
     if count != 1 {
         return;
-    }
-
-    let allocate: Allocate = unsafe { std::mem::transmute(base + ALLOCATE) };
-    let empty = (base + EMPTY_STRING) as *const c_char;
-    let option = unsafe { allocate(0x100, empty, 0, empty) };
-    if option == 0 {
-        return;
-    }
-    let mut key = [0; 32];
-    key[..OPTION_KEY.len()].copy_from_slice(OPTION_KEY);
-    let mut getter = Callback::default();
-    let mut setter = Callback::default();
-    let mut enabled = Callback::default();
-    getter.initialize(&GETTER as *const _ as usize, 0);
-    setter.initialize(&SETTER as *const _ as usize, 0);
-    let construct: ConstructFloat = unsafe { std::mem::transmute(base + CONSTRUCT_FLOAT) };
-    unsafe {
-        construct(
-            option,
-            &key,
-            *PHOTO_FOV_RANGE.start(),
-            *PHOTO_FOV_RANGE.end(),
-            1.0,
-            4,
-            &mut getter,
-            &mut setter,
-            &mut enabled,
-        );
     }
 
     let group = if count < capacity {
@@ -259,7 +309,11 @@ pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
         unsafe { (*list).data = grown };
         (grown + size_of::<Group>()) as *mut Group
     };
-    let append: AppendOption = unsafe { std::mem::transmute(base + APPEND_OPTION) };
-    // The native list owns the float, including destruction at scene teardown.
-    unsafe { append(ptr::addr_of_mut!((*group).options), &option) };
+    unsafe {
+        append_options(base, group);
+        // The stock page renderer requires at least one selectable row.
+        if (*group).options.count == 0 {
+            (*list).count = 1;
+        }
+    }
 }
