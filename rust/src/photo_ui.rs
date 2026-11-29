@@ -12,7 +12,7 @@ use std::{
 use crate::{
     hooks::{self, Hook},
     installer::DIMENSIONS,
-    memory, openvr_frame, openvr_input, photo_capture,
+    memory, openvr_frame, openvr_input, photo_capture, photo_fov,
     settings::{Settings, Size},
 };
 
@@ -28,6 +28,7 @@ const PLAYER: usize = 0x72ce80;
 const MODEL: usize = 0x148;
 const UI_STATE_CHANGED: usize = 0x98e3c0;
 const UI_UPDATE: usize = 0x98cf10;
+const RESET_PHOTO: usize = 0x98eb40;
 const OPEN_PHOTO: usize = 0x991330;
 const SELECT_MODEL: usize = 0x15516a0;
 const REFRESH_MODEL: usize = 0x1551a30;
@@ -35,6 +36,7 @@ const REFRESH_MODEL: usize = 0x1551a30;
 static GAME: OnceLock<Game> = OnceLock::new();
 static ORIGINAL_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_UPDATE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_RESET: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SELECT: AtomicUsize = AtomicUsize::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 
@@ -48,7 +50,7 @@ struct Session {
     settings: Settings,
     active: bool,
     origin: Option<[f32; 3]>,
-    frame_visible: bool,
+    frame_fov: Option<f32>,
     shortcut_status: i32,
     shortcut_retry: Instant,
 }
@@ -114,7 +116,11 @@ impl Game {
 
     pub(crate) fn camera(&self) -> Option<(Settings, Option<[f32; 3]>)> {
         let session = self.session.lock().ok()?;
-        Some((session.settings, session.origin))
+        let mut settings = session.settings;
+        if session.active {
+            settings.vertical_fov = photo_fov::current();
+        }
+        Some((settings, session.origin))
     }
 
     fn local_model(&self, scene: usize) -> Option<usize> {
@@ -142,21 +148,20 @@ impl Session {
         };
         let visible =
             self.settings.options.show_frame && byte(ui as usize + MENU_HIDDEN) == Some(0);
-        if visible && !self.frame_visible {
-            self.frame_visible = unsafe {
-                openvr_frame::show_frame(
-                    &origin,
-                    self.settings.vertical_fov,
-                    self.settings.size.aspect(),
-                )
-            } == 0;
-        } else if !visible && self.frame_visible {
+        let fov = photo_fov::current();
+        if visible && self.frame_fov != Some(fov) {
+            if unsafe { openvr_frame::show_frame(&origin, fov, self.settings.size.aspect()) } == 0 {
+                self.frame_fov = Some(fov);
+            }
+        } else if !visible && self.frame_fov.is_some() {
             self.hide_frame();
         }
     }
 
     fn hide_frame(&mut self) {
-        self.frame_visible = !matches!(openvr_frame::hide_frame(), 0 | 11);
+        if matches!(openvr_frame::hide_frame(), 0 | 11) {
+            self.frame_fov = None;
+        }
     }
 }
 
@@ -200,6 +205,10 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     if active {
         if !session.active {
             let _ = session.settings.reload_photo_defaults(&game.config);
+            // The original transition has initialized the native editor.
+            unsafe {
+                photo_fov::start_session(game.base, ui as usize, session.settings.vertical_fov)
+            };
         }
         if session.origin.is_none() {
             let mut origin = [0.0; 3];
@@ -219,6 +228,17 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     } else if !active {
         photo_capture::exit();
     }
+}
+
+unsafe extern "system" fn reset_photo(ui: *mut c_void) {
+    let original: ObjectFn = unsafe { std::mem::transmute(ORIGINAL_RESET.load(Ordering::Acquire)) };
+    if GAME.get().and_then(|game| game.current_scene(ui)).is_some()
+        && matches!(integer(ui as usize + STATE), Some(1 | 2))
+    {
+        // The stock reset refreshes the values of all native rows, including Lens.
+        photo_fov::reset();
+    }
+    unsafe { original(ui) };
 }
 
 unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
@@ -289,7 +309,7 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
             settings,
             active: false,
             origin: None,
-            frame_visible: false,
+            frame_fov: None,
             shortcut_status: 0,
             shortcut_retry: Instant::now(),
         }),
@@ -305,6 +325,11 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
                 target: base + UI_UPDATE,
                 detour: update as *const () as usize,
                 original: &ORIGINAL_UPDATE,
+            },
+            Hook {
+                target: base + RESET_PHOTO,
+                detour: reset_photo as *const () as usize,
+                original: &ORIGINAL_RESET,
             },
             Hook {
                 target: base + SELECT_MODEL,
@@ -346,6 +371,7 @@ mod tests {
         unsafe { install(image as usize, &executable, config.clone()) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);
+        assert_ne!(ORIGINAL_RESET.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_SELECT.load(Ordering::Acquire), 0);
         let (settings, _) = game().unwrap().camera().unwrap();
         unsafe { crate::settings_ui::install(image as usize, config, executable, settings) }

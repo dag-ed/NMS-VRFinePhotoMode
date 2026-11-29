@@ -5,6 +5,8 @@ use std::{
 
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
+use crate::settings::PHOTO_FOV_RANGE;
+
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 288;
 const INVALID_HANDLE: i32 = 11;
@@ -82,7 +84,7 @@ fn origin_for_eye() -> Option<(i32, [f32; 3])> {
 
 fn frame_geometry(origin: [f32; 3], fov: f32, aspect: f32) -> Option<(Matrix, f32, f32)> {
     if !origin.iter().all(|v| v.is_finite() && v.abs() <= 0.2)
-        || !(1.0..=150.0).contains(&fov)
+        || !PHOTO_FOV_RANGE.contains(&fov)
         || !aspect.is_finite()
         || aspect <= 0.0
     {
@@ -167,9 +169,13 @@ pub(crate) unsafe extern "C" fn show_frame(origin: *const [f32; 3], fov: f32, as
     let Ok(mut handle) = FRAME.lock() else {
         return -1;
     };
-    let previous = destroy(overlay, &mut handle);
-    if previous != 0 {
-        return previous;
+    if *handle != 0 {
+        // The eye origin and aspect stay fixed while the finder is visible.
+        let result = unsafe { (overlay.width)(*handle, width) };
+        if result != INVALID_HANDLE {
+            return result;
+        }
+        *handle = 0;
     }
     let result = unsafe {
         (overlay.create)(
