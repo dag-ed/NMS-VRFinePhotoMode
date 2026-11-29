@@ -1,0 +1,406 @@
+//! A native Lens page for the local VR Photo Mode editor.
+use std::{
+    ffi::c_char,
+    ptr,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use crate::{
+    memory,
+    optics::{FOCUS_DISTANCES, FOCUS_WIDTHS, Focus},
+    settings::PHOTO_FOV_RANGE,
+};
+
+const GROUPS: usize = 0x980;
+const ALLOCATE: usize = 0x2c928d0;
+const EMPTY_STRING: usize = 0x4b11fb0;
+const CONSTRUCT_FLOAT: usize = 0x9bd590;
+const FLOAT_VTABLE: usize = 0x4b587e0;
+const REFRESH_FLOAT: usize = 0x9bd560;
+const APPEND_OPTION: usize = 0x9bd9e0;
+const GROW_GROUPS: usize = 0x9bfd30;
+const GROUP_CONSTRUCTOR_VTABLE: usize = 0x4b57d60;
+const LENS_KEY: usize = 0x4b597e8;
+
+static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
+static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];
+const FOV: usize = 0;
+const ROLL: usize = 1;
+const DOF: usize = 2;
+const FOCUS_DISTANCE: usize = 3;
+const FOCUS_WIDTH: usize = 4;
+const LENS_FLARE: usize = 5;
+
+pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
+
+struct OptionSpec {
+    key: &'static [u8],
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    format: i32,
+    choices: &'static [f32],
+    default: f32,
+}
+
+const OPTIONS: [OptionSpec; 6] = [
+    OptionSpec {
+        key: b"FIELD_OF_VIEW\0",
+        range: PHOTO_FOV_RANGE,
+        step: 1.0,
+        format: 4,
+        choices: &[],
+        default: 60.0,
+    },
+    OptionSpec {
+        key: b"CTRL_BTN_PHOTO_CAMERAROLLRIGHT\0",
+        range: ROLL_RANGE,
+        step: 1.0,
+        format: 4,
+        choices: &[],
+        default: 0.0,
+    },
+    OptionSpec {
+        key: b"DEPTH_OF_FIELD\0",
+        range: 0.0..=3.0,
+        step: 1.0,
+        format: 5,
+        choices: &[],
+        default: 0.0,
+    },
+    OptionSpec {
+        key: b"DEPTH_OF_FIELD_DISTANCE\0",
+        range: FOCUS_DISTANCES[0]..=FOCUS_DISTANCES[FOCUS_DISTANCES.len() - 1],
+        step: 0.25,
+        format: 2,
+        choices: &FOCUS_DISTANCES,
+        default: 8.0,
+    },
+    OptionSpec {
+        key: b"FOCAL_PLANE_DEPTH\0",
+        range: FOCUS_WIDTHS[0]..=FOCUS_WIDTHS[FOCUS_WIDTHS.len() - 1],
+        step: 0.25,
+        format: 2,
+        choices: &FOCUS_WIDTHS,
+        default: 4.0,
+    },
+    OptionSpec {
+        key: b"LENS FLARE\0",
+        range: 0.0..=100.0,
+        step: 100.0,
+        format: 1,
+        choices: &[],
+        default: 0.0,
+    },
+];
+
+#[repr(C)]
+struct NativeList {
+    capacity: u32,
+    count: u32,
+    data: usize,
+}
+
+#[repr(C)]
+struct Group {
+    key: [u8; 32],
+    options: NativeList,
+}
+
+// Inline storage and self-pointer for the supported build's MSVC std::function.
+#[repr(C, align(8))]
+#[derive(Default)]
+struct Callback {
+    storage: [usize; 7],
+    object: usize,
+}
+
+impl Callback {
+    fn initialize(&mut self, vtable: usize, payload: usize) {
+        self.storage[0] = vtable;
+        self.storage[1] = payload;
+        self.object = self as *mut Self as usize;
+    }
+}
+
+type CopyCallback = unsafe extern "system" fn(*const usize, *mut usize) -> *mut usize;
+type Get = extern "system" fn(usize) -> f32;
+type Set = unsafe extern "system" fn(usize, *const f32);
+
+#[repr(C)]
+struct CallbackTable<T> {
+    copy: CopyCallback,
+    move_to: CopyCallback,
+    call: T,
+    type_info: extern "system" fn(usize) -> usize,
+    destroy: extern "system" fn(usize, u8),
+    target: extern "system" fn(usize) -> usize,
+}
+
+impl<T> CallbackTable<T> {
+    const fn new(call: T) -> Self {
+        Self {
+            copy: copy_callback,
+            move_to: copy_callback,
+            call,
+            type_info: no_target,
+            destroy: destroy_callback,
+            target: no_target,
+        }
+    }
+}
+
+static GETTER: CallbackTable<Get> = CallbackTable::new(get);
+static SETTER: CallbackTable<Set> = CallbackTable::new(set);
+
+unsafe extern "system" fn copy_callback(source: *const usize, dest: *mut usize) -> *mut usize {
+    // The inline object holds its vtable and an index into the lens settings.
+    unsafe { ptr::copy_nonoverlapping(source, dest, 2) };
+    dest
+}
+
+extern "system" fn no_target(_: usize) -> usize {
+    0
+}
+
+extern "system" fn destroy_callback(_: usize, _: u8) {}
+
+extern "system" fn get(object: usize) -> f32 {
+    // The native option passes a live copy of the two-word callback object.
+    let index = unsafe { (object as *const usize).add(1).read() };
+    value(index)
+}
+
+fn value(index: usize) -> f32 {
+    VALUES
+        .get(index)
+        .map_or(0.0, |value| f32::from_bits(value.load(Ordering::Relaxed)))
+}
+
+unsafe extern "system" fn set(object: usize, value: *const f32) {
+    // The native slider passes a pointer to its current float.
+    let index = unsafe { (object as *const usize).add(1).read() };
+    let request = unsafe { value.read() };
+    let Some(spec) = OPTIONS
+        .get(index)
+        .filter(|option| option.range.contains(&request))
+    else {
+        return;
+    };
+    let current = self::value(index);
+    let next = if spec.choices.is_empty() {
+        request
+    } else if request > current {
+        spec.choices
+            .iter()
+            .copied()
+            .find(|choice| *choice > current)
+            .unwrap_or(current)
+    } else if request < current {
+        spec.choices
+            .iter()
+            .rev()
+            .copied()
+            .find(|choice| *choice < current)
+            .unwrap_or(current)
+    } else {
+        current
+    };
+    VALUES[index].store(next.to_bits(), Ordering::Relaxed);
+}
+
+pub(crate) fn fov() -> f32 {
+    f32::from_bits(VALUES[FOV].load(Ordering::Relaxed))
+}
+
+pub(crate) fn roll() -> f32 {
+    f32::from_bits(VALUES[ROLL].load(Ordering::Relaxed))
+}
+
+pub(crate) fn reset() {
+    VALUES[FOV].store(DEFAULT.load(Ordering::Relaxed), Ordering::Relaxed);
+    for (value, spec) in VALUES[FOV + 1..].iter().zip(&OPTIONS[FOV + 1..]) {
+        value.store(spec.default.to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn focus() -> Focus {
+    let distance = value(FOCUS_DISTANCE);
+    let width = value(FOCUS_WIDTH);
+    Focus {
+        mode: value(DOF) as usize,
+        distance: FOCUS_DISTANCES
+            .iter()
+            .position(|v| *v == distance)
+            .unwrap_or(0),
+        width: FOCUS_WIDTHS.iter().position(|v| *v == width).unwrap_or(0),
+    }
+}
+
+pub(crate) fn lens_flare() -> bool {
+    value(LENS_FLARE) != 0.0
+}
+
+type Allocate = unsafe extern "system" fn(usize, *const c_char, i32, *const c_char) -> usize;
+type ConstructFloat = unsafe extern "system" fn(
+    usize,
+    *const [u8; 32],
+    f32,
+    f32,
+    f32,
+    i32,
+    *mut Callback,
+    *mut Callback,
+    *mut Callback,
+) -> usize;
+type AppendOption = unsafe extern "system" fn(*mut NativeList, *const usize);
+type Refresh = unsafe extern "system" fn(usize);
+
+// The native group's emplace specialization has a split Win64 argument area.
+// Argument 2 is unused. Arguments 5/6 hold the insertion index and constructor,
+// and arguments 13/14 hold the old data and optional inline storage.
+type Grow = unsafe extern "system" fn(
+    *mut NativeList,
+    usize,
+    usize,
+    usize,
+    usize,
+    *mut Callback,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+) -> usize;
+
+fn key_matches(address: usize, prefix: &[u8]) -> bool {
+    memory::read::<32>(address as *const u8).is_ok_and(|key| key.starts_with(prefix))
+}
+
+unsafe fn append_options(base: usize, group: *mut Group) {
+    let list = unsafe { ptr::addr_of_mut!((*group).options) };
+    let allocate: Allocate = unsafe { std::mem::transmute(base + ALLOCATE) };
+    let construct: ConstructFloat = unsafe { std::mem::transmute(base + CONSTRUCT_FLOAT) };
+    let append: AppendOption = unsafe { std::mem::transmute(base + APPEND_OPTION) };
+    let empty = (base + EMPTY_STRING) as *const c_char;
+    for (index, spec) in OPTIONS.iter().enumerate() {
+        let option = unsafe { allocate(0x100, empty, 0, empty) };
+        if option == 0 {
+            break;
+        }
+        let mut key = [0; 32];
+        key[..spec.key.len()].copy_from_slice(spec.key);
+        let mut getter = Callback::default();
+        let mut setter = Callback::default();
+        let mut enabled = Callback::default();
+        getter.initialize(&GETTER as *const _ as usize, index);
+        setter.initialize(&SETTER as *const _ as usize, index);
+        unsafe {
+            construct(
+                option,
+                &key,
+                *spec.range.start(),
+                *spec.range.end(),
+                spec.step,
+                spec.format,
+                &mut getter,
+                &mut setter,
+                &mut enabled,
+            );
+            // The native list owns the option, including destruction at scene teardown.
+            append(list, &option);
+        }
+    }
+}
+
+/// Call on the native UI thread after entering local VR Photo Mode. The caller
+/// must provide the supported game image and its live Photo Mode editor.
+pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
+    DEFAULT.store(default.to_bits(), Ordering::Relaxed);
+    reset();
+
+    let list = (ui + GROUPS) as *mut NativeList;
+    // SAFETY: The supported editor owns this header for its lifetime. This UI
+    // thread is responsible for constructing and changing the native pages.
+    let NativeList {
+        count,
+        capacity,
+        data,
+    } = unsafe { list.read() };
+    if count == 0 || count > capacity || data == 0 || !key_matches(data, b"SCENE\0") {
+        return;
+    }
+    let lens = data + size_of::<Group>();
+    if count == 2 && key_matches(lens, b"LENS\0") {
+        let options = unsafe { &(*(lens as *const Group)).options };
+        if options.count as usize <= OPTIONS.len() && options.data != 0 {
+            let refresh: Refresh = unsafe { std::mem::transmute(base + REFRESH_FLOAT) };
+            for (index, spec) in OPTIONS.iter().take(options.count as usize).enumerate() {
+                let option = unsafe { (options.data as *const usize).add(index).read() };
+                if option != 0
+                    && memory::read::<8>(option as *const u8)
+                        .is_ok_and(|word| usize::from_le_bytes(word) == base + FLOAT_VTABLE)
+                    && key_matches(option + 8, spec.key)
+                {
+                    unsafe { refresh(option) };
+                }
+            }
+        }
+        return;
+    }
+    if count != 1 {
+        return;
+    }
+
+    let group = if count < capacity {
+        let group = lens as *mut Group;
+        let mut key = [0; 32];
+        key[..4].copy_from_slice(b"LENS");
+        // This is the unused slot immediately after the initialized Scene page.
+        unsafe {
+            group.write(Group {
+                key,
+                options: NativeList {
+                    capacity: 0,
+                    count: 0,
+                    data: 0,
+                },
+            });
+            (*list).count = 2;
+        }
+        group
+    } else {
+        let grow: Grow = unsafe { std::mem::transmute(base + GROW_GROUPS) };
+        let mut constructor = Callback::default();
+        constructor.initialize(base + GROUP_CONSTRUCTOR_VTABLE, base + LENS_KEY);
+        let grown = unsafe {
+            grow(
+                list,
+                0,
+                2,
+                data,
+                1,
+                &mut constructor,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                data,
+                0,
+            )
+        };
+        unsafe { (*list).data = grown };
+        (grown + size_of::<Group>()) as *mut Group
+    };
+    unsafe {
+        append_options(base, group);
+        // The stock page renderer requires at least one selectable row.
+        if (*group).options.count == 0 {
+            (*list).count = 1;
+        }
+    }
+}

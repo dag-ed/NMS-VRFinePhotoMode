@@ -11,11 +11,13 @@ use std::{
 };
 
 use crate::{
-    address::AddressArt,
+    address::{AddressArt, Stamp},
     caller::with_caller,
-    capture::{DispatchTicket, PendingAddresses, Pose, portal_glyphs},
+    capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
     hooks::{self, Hook},
     memory,
+    optics::{DOF_VARIABLE, FLARE_VARIABLE},
+    photo_lens,
     photo_ui::{self, PHOTO_UI},
     render::{self, PHOTO_STAGE, PhotoStage, Scene, Stage},
     settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size},
@@ -90,9 +92,14 @@ struct Capture {
 struct State {
     next_shot: u64,
     trace: Option<Trace>,
-    addresses: PendingAddresses<(String, String)>,
+    readbacks: PendingReadbacks<PhotoEffects>,
     stage: PhotoStage,
     executing: bool,
+}
+
+struct PhotoEffects {
+    address: Option<(String, String)>,
+    vignette: u8,
 }
 
 #[derive(Default)]
@@ -109,6 +116,8 @@ struct Trace {
     texture: usize,
     source: u32,
     stage: Stage,
+    focus: i32,
+    lens_flare: bool,
     ticket: DispatchTicket,
 }
 
@@ -275,7 +284,7 @@ extern "system" fn allocate(
 extern "system" fn shutter(ui: usize) {
     let original: Shutter = unsafe { std::mem::transmute(SHUTTER.load(Ordering::Acquire)) };
     if let Some(capture) = CAPTURE.get() {
-        capture.record_address(ui);
+        capture.record_effects(ui);
     }
     unsafe { original(ui) };
 }
@@ -463,7 +472,9 @@ impl Capture {
         let pose = origin.and_then(|origin| {
             let bytes = memory::read::<64>(view.pose.cast()).ok()?;
             let matrix = std::array::from_fn(|i| floats(&bytes[i * 16..i * 16 + 16]));
-            Pose(matrix).from_eye(origin)
+            Pose(matrix)
+                .from_eye(origin)
+                .map(|pose| pose.rolled(photo_lens::roll()))
         });
         state.next_shot = state.next_shot.wrapping_add(1);
         let id = state.next_shot;
@@ -475,6 +486,8 @@ impl Capture {
             source: view.pipeline,
             texture: unsafe { (self.engine.resolve)(view.target, 0) },
             stage,
+            focus: photo_lens::focus().selector(),
+            lens_flare: photo_lens::lens_flare(),
             ticket: DispatchTicket::new(now),
         });
         self.refresh_dispatch_work(&state, now);
@@ -638,6 +651,16 @@ impl Capture {
             && matches_target(trace.scene + PHOTO_UI + 0x70, trace.target, trace.source)
         {
             let (source, stage) = (trace.source, trace.stage);
+            if source != stage.pipeline {
+                for (key, value) in [
+                    (DOF_VARIABLE, trace.focus),
+                    (FLARE_VARIABLE, i32::from(trace.lens_flare)),
+                ] {
+                    if let Some(index) = engine.variable_index(stage.pipeline, key) {
+                        engine.set_variable(stage.pipeline, index, value);
+                    }
+                }
+            }
             state.executing = state.stage.activate(&mut engine, source, stage).is_ok();
         }
         self.refresh_dispatch_work(&state, now);
@@ -669,7 +692,7 @@ extern "system" fn readback(
 }
 
 impl Capture {
-    fn record_address(&self, ui: usize) {
+    fn record_effects(&self, ui: usize) {
         let Some(game) = photo_ui::game() else {
             return;
         };
@@ -683,19 +706,27 @@ impl Capture {
         if texture == 0 {
             return;
         }
-        let address = if self.art.is_some()
-            && game
-                .camera()
-                .is_some_and(|(settings, _)| settings.options.include_glyphs)
-            && game.menu_visible(ui)
-            && game.photo_active(scene, true)
-        {
-            self.address(scene)
-        } else {
-            None
-        };
+        let effects = game
+            .photo_active(scene, true)
+            .then(|| {
+                let address = if self.art.is_some()
+                    && game.menu_visible(ui)
+                    && game
+                        .camera()
+                        .is_some_and(|(settings, _)| settings.options.include_glyphs)
+                {
+                    self.address(scene)
+                } else {
+                    None
+                };
+                PhotoEffects {
+                    address,
+                    vignette: game.vignette_percent(ui).unwrap_or(0),
+                }
+            })
+            .filter(|effects| effects.address.is_some() || effects.vignette != 0);
         if let Ok(mut state) = self.state.lock() {
-            state.addresses.record(texture, address);
+            state.readbacks.record(texture, effects);
         }
     }
 
@@ -712,16 +743,33 @@ impl Capture {
             state.trace = None;
             self.refresh_dispatch_work(&state, Instant::now());
         }
-        let address = state.addresses.take(texture);
+        let effects = state.readbacks.take(texture);
         drop(state);
-        if let (Some(art), Some((glyphs, label))) = (&self.art, address)
-            && texture.checked_add(0x18).is_some()
-            && let Ok(fields) = memory::read::<0x18>(texture as *const u8)
-            && fields[1] == 10
-            && fields[0x10..0x14] == self.size.width().to_le_bytes()
-            && fields[0x14..0x18] == self.size.height().to_le_bytes()
-            && let Some(stamp) = art.prepare_stamp(&glyphs, &label)
+        let Some(effects) = effects else {
+            return;
+        };
+        if texture.checked_add(0x18).is_none() {
+            return;
+        }
+        let Ok(fields) = memory::read::<0x18>(texture as *const u8) else {
+            return;
+        };
+        if fields[1] != 10
+            || fields[0x10..0x14] != self.size.width().to_le_bytes()
+            || fields[0x14..0x18] != self.size.height().to_le_bytes()
         {
+            return;
+        }
+        let stamp = match (&self.art, effects.address) {
+            (Some(art), Some((glyphs, label))) => art.prepare_stamp(&glyphs, &label),
+            _ => None,
+        };
+        if effects.vignette != 0
+            && unsafe { self.finish_vignette(data, effects.vignette, stamp.as_ref()) }
+        {
+            return;
+        }
+        if let Some(stamp) = stamp {
             // Format 10 allocates width * height * 8 bytes in this stock caller.
             // Copy only the overlay rows into owned memory and never borrow the
             // game's buffer as a Rust slice. Check all reads before any writes.
@@ -748,6 +796,40 @@ impl Capture {
                 start += length;
             }
         }
+    }
+
+    /// Uses the same owned readback window as the glyph overlay.
+    unsafe fn finish_vignette(&self, data: usize, percent: u8, stamp: Option<&Stamp>) -> bool {
+        let width = self.size.width() as usize;
+        let height = self.size.height() as usize;
+        let length = width * height * 8;
+        if data.checked_add(length).is_none() {
+            return false;
+        }
+        // The photo shaders write alpha 0.25 or 0.5. Only apply the effect
+        // after this pass has removed the game's VR-specific vignette.
+        let alpha = (height / 2 * width + width / 2) * 8 + 6;
+        let Ok(marker) = memory::read::<2>((data + alpha) as *const u8) else {
+            return false;
+        };
+        if !matches!(u16::from_le_bytes(marker), 0x3400 | 0x3800) {
+            return false;
+        }
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(length).is_err() {
+            return false;
+        }
+        pixels.resize(length, 0);
+        if memory::read_into(data, &mut pixels).is_err() {
+            return false;
+        }
+        apply_vignette(&mut pixels, self.size, percent);
+        if let Some(stamp) = stamp {
+            for (y, (offset, length)) in stamp.rows().enumerate() {
+                stamp.blend_row(y as u32, &mut pixels[offset..offset + length]);
+            }
+        }
+        unsafe { memory::write(data, &pixels) }.is_ok()
     }
 
     fn address(&self, scene: usize) -> Option<(String, String)> {
@@ -926,9 +1008,12 @@ mod tests {
         texture[0x10..0x14].copy_from_slice(&size.width().to_le_bytes());
         texture[0x14..0x18].copy_from_slice(&size.height().to_le_bytes());
         let target = texture.as_ptr() as usize;
-        capture.state.lock().unwrap().addresses.record(
+        capture.state.lock().unwrap().readbacks.record(
             target,
-            Some(("0123456789AB".into(), "ユークリッド銀河".into())),
+            Some(PhotoEffects {
+                address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
+                vignette: 0,
+            }),
         );
         exit();
         let mut pixels = vec![0u8; size.width() as usize * size.height() as usize * 8];
@@ -955,11 +1040,38 @@ mod tests {
         unsafe { capture.complete(target, data) };
         assert!(pixels.iter().all(|&byte| byte == 0));
 
-        capture.state.lock().unwrap().addresses.record(
+        capture.state.lock().unwrap().readbacks.record(
             target,
-            Some(("0123456789AB".into(), "ユークリッド銀河".into())),
+            Some(PhotoEffects {
+                address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
+                vignette: 100,
+            }),
         );
         // An inaccessible readback address skips the overlay without an access violation.
         unsafe { capture.complete(target, 1) };
+
+        let pixel = [0x00, 0x3c, 0x00, 0x3c, 0x00, 0x3c, 0x00, 0x38];
+        for chunk in pixels.as_chunks_mut::<8>().0 {
+            *chunk = pixel;
+        }
+        capture.state.lock().unwrap().readbacks.record(
+            target,
+            Some(PhotoEffects {
+                address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
+                vignette: 75,
+            }),
+        );
+        let mut expected = pixels.clone();
+        apply_vignette(&mut expected, size, 75);
+        assert!(capture.art.as_ref().unwrap().stamp(
+            &mut expected,
+            size,
+            "0123456789AB",
+            "ユークリッド銀河"
+        ));
+        // Exiting photo mode must keep the effect assigned to this readback.
+        exit();
+        unsafe { capture.complete(target, data) };
+        assert!(pixels == expected);
     }
 }

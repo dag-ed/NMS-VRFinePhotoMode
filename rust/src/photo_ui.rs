@@ -12,7 +12,7 @@ use std::{
 use crate::{
     hooks::{self, Hook},
     installer::DIMENSIONS,
-    memory, openvr_frame, openvr_input, photo_capture,
+    memory, openvr_frame, openvr_input, photo_capture, photo_lens,
     settings::{Settings, Size},
 };
 
@@ -22,10 +22,13 @@ const ALLOW_SLOT: usize = 0x5351a5b;
 pub(crate) const PHOTO_UI: usize = 0x87f9e0 + 0x1ef60;
 const STATE: usize = 0x9a4;
 const MENU_HIDDEN: usize = 0x9bd;
+const SCENE_OPTIONS: usize = 0x988;
+const INTEGER_OPTION_VTABLE: usize = 0x4b58820;
 const PLAYER: usize = 0x72ce80;
 const MODEL: usize = 0x148;
 const UI_STATE_CHANGED: usize = 0x98e3c0;
 const UI_UPDATE: usize = 0x98cf10;
+const RESET_PHOTO: usize = 0x98eb40;
 const OPEN_PHOTO: usize = 0x991330;
 const SELECT_MODEL: usize = 0x15516a0;
 const REFRESH_MODEL: usize = 0x1551a30;
@@ -33,6 +36,7 @@ const REFRESH_MODEL: usize = 0x1551a30;
 static GAME: OnceLock<Game> = OnceLock::new();
 static ORIGINAL_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_UPDATE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_RESET: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SELECT: AtomicUsize = AtomicUsize::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 
@@ -46,7 +50,7 @@ struct Session {
     settings: Settings,
     active: bool,
     origin: Option<[f32; 3]>,
-    frame_visible: bool,
+    frame_angles: Option<(f32, f32)>,
     shortcut_status: i32,
     shortcut_retry: Instant,
 }
@@ -91,9 +95,32 @@ impl Game {
         byte(ui + MENU_HIDDEN) == Some(0)
     }
 
+    pub(crate) fn vignette_percent(&self, ui: usize) -> Option<u8> {
+        // The supported build puts VIGNETTE in the fourth row of the Scene
+        // group. Verify the native integer option before using its value.
+        let scene = pointer(ui + SCENE_OPTIONS)?;
+        let count = integer(scene.checked_add(0x24)?)?;
+        if count <= 3 {
+            return None;
+        }
+        let options = pointer(scene.checked_add(0x28)?)?;
+        let option = pointer(options.checked_add(3 * size_of::<usize>())?)?;
+        let record = memory::read::<0x78>(option as *const u8).ok()?;
+        let vtable = usize::from_le_bytes(record[..8].try_into().ok()?);
+        let current = i32::from_le_bytes(record[0x74..0x78].try_into().ok()?);
+        (vtable == self.base + INTEGER_OPTION_VTABLE
+            && &record[8..17] == b"VIGNETTE\0"
+            && (0..=100).contains(&current))
+        .then_some(current as u8)
+    }
+
     pub(crate) fn camera(&self) -> Option<(Settings, Option<[f32; 3]>)> {
         let session = self.session.lock().ok()?;
-        Some((session.settings, session.origin))
+        let mut settings = session.settings;
+        if session.active {
+            settings.vertical_fov = photo_lens::fov();
+        }
+        Some((settings, session.origin))
     }
 
     fn local_model(&self, scene: usize) -> Option<usize> {
@@ -121,21 +148,23 @@ impl Session {
         };
         let visible =
             self.settings.options.show_frame && byte(ui as usize + MENU_HIDDEN) == Some(0);
-        if visible && !self.frame_visible {
-            self.frame_visible = unsafe {
-                openvr_frame::show_frame(
-                    &origin,
-                    self.settings.vertical_fov,
-                    self.settings.size.aspect(),
-                )
-            } == 0;
-        } else if !visible && self.frame_visible {
+        let angles = (photo_lens::fov(), photo_lens::roll());
+        if visible && self.frame_angles != Some(angles) {
+            if unsafe {
+                openvr_frame::show_frame(&origin, angles.0, self.settings.size.aspect(), angles.1)
+            } == 0
+            {
+                self.frame_angles = Some(angles);
+            }
+        } else if !visible && self.frame_angles.is_some() {
             self.hide_frame();
         }
     }
 
     fn hide_frame(&mut self) {
-        self.frame_visible = !matches!(openvr_frame::hide_frame(), 0 | 11);
+        if matches!(openvr_frame::hide_frame(), 0 | 11) {
+            self.frame_angles = None;
+        }
     }
 }
 
@@ -179,6 +208,10 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     if active {
         if !session.active {
             let _ = session.settings.reload_photo_defaults(&game.config);
+            // The original transition has initialized the native editor.
+            unsafe {
+                photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov)
+            };
         }
         if session.origin.is_none() {
             let mut origin = [0.0; 3];
@@ -198,6 +231,17 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     } else if !active {
         photo_capture::exit();
     }
+}
+
+unsafe extern "system" fn reset_photo(ui: *mut c_void) {
+    let original: ObjectFn = unsafe { std::mem::transmute(ORIGINAL_RESET.load(Ordering::Acquire)) };
+    if GAME.get().and_then(|game| game.current_scene(ui)).is_some()
+        && matches!(integer(ui as usize + STATE), Some(1 | 2))
+    {
+        // The stock reset refreshes the values of all native rows, including Lens.
+        photo_lens::reset();
+    }
+    unsafe { original(ui) };
 }
 
 unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
@@ -268,7 +312,7 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
             settings,
             active: false,
             origin: None,
-            frame_visible: false,
+            frame_angles: None,
             shortcut_status: 0,
             shortcut_retry: Instant::now(),
         }),
@@ -284,6 +328,11 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
                 target: base + UI_UPDATE,
                 detour: update as *const () as usize,
                 original: &ORIGINAL_UPDATE,
+            },
+            Hook {
+                target: base + RESET_PHOTO,
+                detour: reset_photo as *const () as usize,
+                original: &ORIGINAL_RESET,
             },
             Hook {
                 target: base + SELECT_MODEL,
@@ -325,6 +374,7 @@ mod tests {
         unsafe { install(image as usize, &executable, config.clone()) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);
+        assert_ne!(ORIGINAL_RESET.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_SELECT.load(Ordering::Acquire), 0);
         let (settings, _) = game().unwrap().camera().unwrap();
         unsafe { crate::settings_ui::install(image as usize, config, executable, settings) }

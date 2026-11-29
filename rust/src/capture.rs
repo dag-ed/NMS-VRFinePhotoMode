@@ -1,6 +1,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use half::f16;
+
+use crate::settings::Size;
+
 /// Matches a game's queued render command to one shutter invocation.
 pub struct DispatchTicket {
     expires_at: Instant,
@@ -61,28 +65,58 @@ impl DispatchTicket {
 }
 
 /// Readback can happen after another shot or after the user closes photo mode.
-pub struct PendingAddresses<T>(VecDeque<(usize, T)>);
+pub struct PendingReadbacks<T>(VecDeque<(usize, T)>);
 
-impl<T> Default for PendingAddresses<T> {
+impl<T> Default for PendingReadbacks<T> {
     fn default() -> Self {
         Self(VecDeque::new())
     }
 }
 
-impl<T> PendingAddresses<T> {
-    pub fn record(&mut self, texture: usize, address: Option<T>) {
+impl<T> PendingReadbacks<T> {
+    pub fn record(&mut self, texture: usize, effects: Option<T>) {
         self.take(texture);
-        if let Some(address) = address {
+        if let Some(effects) = effects {
             if self.0.len() >= 64 {
                 self.0.pop_front();
             }
-            self.0.push_back((texture, address));
+            self.0.push_back((texture, effects));
         }
     }
 
     pub fn take(&mut self, texture: usize) -> Option<T> {
         let index = self.0.iter().position(|entry| entry.0 == texture)?;
-        self.0.remove(index).map(|(_, address)| address)
+        self.0.remove(index).map(|(_, effects)| effects)
+    }
+}
+
+pub(crate) fn apply_vignette(pixels: &mut [u8], size: Size, percent: u8) {
+    if percent == 0 {
+        return;
+    }
+    let width = size.width() as usize;
+    let height = size.height() as usize;
+    let strength = f32::from(percent.min(100)) / 100.0;
+    let squared_axis = |position: usize, length: usize| {
+        let distance = (2 * position).abs_diff(length - 1) as f32 / length as f32;
+        0.5 * distance * distance
+    };
+    let x_squared: Vec<_> = (0..width).map(|x| squared_axis(x, width)).collect();
+    for (y, row) in pixels.chunks_exact_mut(width * 8).enumerate() {
+        let y_squared = squared_axis(y, height);
+        for (&x_squared, pixel) in x_squared.iter().zip(row.as_chunks_mut::<8>().0) {
+            // Leave the centre flat and fade toward all four corners in the
+            // saved image, where the squared radius is closest to one.
+            let t = (x_squared + y_squared - 0.25) * (4.0 / 3.0);
+            if t <= 0.0 {
+                continue;
+            }
+            let retain = 1.0 - strength * t * t * (3.0 - 2.0 * t);
+            for channel in pixel[..6].as_chunks_mut::<2>().0 {
+                let value = f16::from_le_bytes(*channel).to_f32();
+                *channel = f16::from_f32(value * retain).to_le_bytes();
+            }
+        }
     }
 }
 
@@ -103,6 +137,19 @@ pub fn portal_glyphs(compact: [u16; 6], planet_index: u16) -> String {
 pub struct Pose(pub [[f32; 4]; 4]);
 
 impl Pose {
+    pub(crate) fn rolled(mut self, degrees: f32) -> Self {
+        if degrees != 0.0 {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            for axis in 0..4 {
+                let right = self.0[0][axis];
+                let up = self.0[1][axis];
+                self.0[0][axis] = cos * right + sin * up;
+                self.0[1][axis] = -sin * right + cos * up;
+            }
+        }
+        self
+    }
+
     pub fn from_eye(self, origin: [f32; 3]) -> Option<Self> {
         if !self.0.iter().flatten().all(|lane| lane.is_finite())
             || !origin
@@ -127,6 +174,21 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roll_rotates_only_the_image_plane() {
+        let original = Pose([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [2.0, 3.0, 4.0, 1.0],
+        ]);
+        assert_eq!(original.rolled(0.0), original);
+        let right = original.rolled(90.0);
+        assert!((right.0[0][1] - 1.0).abs() < 1e-6);
+        assert!((right.0[1][0] + 1.0).abs() < 1e-6);
+        assert_eq!(right.0[2..], original.0[2..]);
+    }
 
     #[test]
     fn tickets_match_at_most_once_after_the_previous_stage_resets() {
@@ -162,7 +224,7 @@ mod tests {
 
     #[test]
     fn saved_glyphs_stay_with_the_texture_and_reuse_clears_stale_data() {
-        let mut addresses = PendingAddresses::default();
+        let mut addresses = PendingReadbacks::default();
         addresses.record(1, Some("previous shutter"));
         addresses.record(2, Some("next shutter"));
         assert_eq!(addresses.take(1), Some("previous shutter"));
@@ -173,6 +235,32 @@ mod tests {
         }
         assert!(addresses.take(1).is_none());
         assert_eq!(addresses.take(65), Some("more shots"));
+    }
+
+    #[test]
+    fn photo_vignette_preserves_zero_centre_and_alpha_and_darkens_corners_evenly() {
+        let size = Size::new(12, 7).unwrap();
+        let pixel = [0x00, 0x3c, 0x00, 0x3c, 0x00, 0x3c, 0x00, 0x38];
+        let original = pixel.repeat(12 * 7);
+        let mut zero = original.clone();
+        apply_vignette(&mut zero, size, 0);
+        assert_eq!(zero, original);
+
+        let mut half = original.clone();
+        apply_vignette(&mut half, size, 50);
+        let mut full = original;
+        apply_vignette(&mut full, size, 100);
+        let half = half.as_chunks::<8>().0;
+        let full = full.as_chunks::<8>().0;
+        for (x, y) in [(0, 0), (11, 0), (0, 6), (11, 6)] {
+            assert_eq!(half[y * 12 + x], half[0]);
+            assert_eq!(full[y * 12 + x], full[0]);
+        }
+        assert_eq!(full[3 * 12 + 6], pixel);
+        let red = |pixel: &[u8; 8]| f16::from_le_bytes([pixel[0], pixel[1]]).to_f32();
+        assert!(red(&full[0]) < red(&half[0]));
+        assert!(red(&half[0]) < 1.0);
+        assert!(full.iter().all(|p| p[6..] == pixel[6..]));
     }
 
     #[test]

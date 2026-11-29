@@ -200,8 +200,11 @@ fn enabled() -> bool {
     true
 }
 
+pub(crate) const PHOTO_FOV_RANGE: std::ops::RangeInclusive<f32> = 1.0..=150.0;
+
 fn validated_fov(value: f64) -> io::Result<f32> {
-    if !(1.0..=150.0).contains(&value) {
+    let range = f64::from(*PHOTO_FOV_RANGE.start())..=f64::from(*PHOTO_FOV_RANGE.end());
+    if !range.contains(&value) {
         return Err(invalid("vertical_fov must be between 1 and 150 degrees"));
     }
     Ok(value as f32)

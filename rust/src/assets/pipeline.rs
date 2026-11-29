@@ -4,7 +4,10 @@ use regex::bytes::{Captures, Regex};
 use xmltree::{Element, EmitterConfig, XMLNode};
 
 use super::{invalid, replace_once};
-use crate::settings::Size;
+use crate::{
+    optics::{DOF_VARIABLE, FLARE_VARIABLE, FOCUS_DISTANCES, FOCUS_WIDTHS, Focus},
+    settings::Size,
+};
 
 const CLEAN: &str = "PhotoCleanCapture";
 const FOVEATED_OFF: &str = "PhotoFoveatedDisabled";
@@ -150,6 +153,10 @@ pub fn sized(data: &[u8], size: Size, base: bool) -> io::Result<Vec<u8>> {
     if base {
         base_output(stage(&mut root, "Combine")?)?;
     }
+    write_pipeline(&root)
+}
+
+fn write_pipeline(root: &Element) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     root.write_with_config(
         &mut bytes,
@@ -157,6 +164,267 @@ pub fn sized(data: &[u8], size: Size, base: bool) -> io::Result<Vec<u8>> {
     )
     .map_err(io::Error::other)?;
     Ok(bytes)
+}
+
+pub fn optical_template(vr: &[u8], desktop: &[u8]) -> io::Result<Vec<u8>> {
+    let mut root = Element::parse(vr).map_err(io::Error::other)?;
+    let mut desktop = Element::parse(desktop).map_err(io::Error::other)?;
+    add_lens_flare(&mut root, &mut desktop)?;
+    add_depth_of_field(&mut root, &mut desktop)?;
+    write_pipeline(&root)
+}
+
+fn add_optical_targets(
+    root: &mut Element,
+    desktop: &Element,
+    variable: &str,
+    targets: &[&str],
+) -> io::Result<()> {
+    let setup = root
+        .get_mut_child("Setup")
+        .ok_or_else(|| invalid("Missing VR setup"))?;
+    let stock = desktop
+        .get_child("Setup")
+        .ok_or_else(|| invalid("Missing desktop setup"))?;
+    setup.children.insert(
+        0,
+        command(
+            "PipelineVariable",
+            &[("id", variable), ("defaultValue", "0")],
+        ),
+    );
+    for &target in targets {
+        let mut record = stock
+            .children
+            .iter()
+            .find_map(|node| {
+                let node = node.as_element()?;
+                (node.name == "RenderTarget" && attr(node, "id") == Some(target)).then_some(node)
+            })
+            .ok_or_else(|| invalid(format!("Missing desktop optical target {target}")))?
+            .clone();
+        // The photo graph owns these buffers. The desktop uses unrelated alias
+        // lifetimes, especially for the temporary bloom/DoF buffers.
+        record.attributes.retain(|key, _| {
+            !["shareTarget", "shareBuffer", "esramPage"]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+        });
+        setup.children.push(XMLNode::Element(record));
+    }
+    Ok(())
+}
+
+fn add_depth_of_field(root: &mut Element, desktop: &mut Element) -> io::Result<()> {
+    let targets = [
+        "DOF_COC",
+        "DOF_MAXBUF_H",
+        "DOF_MAXBUF",
+        "DOF_BUFF_0",
+        "DOF_BLURBUF1",
+    ];
+    add_optical_targets(root, desktop, DOF_VARIABLE, &targets)?;
+    let stock = stage(desktop, "DepthOfFieldBokehNew")?;
+    let mut passes = Vec::new();
+    let mut copied = 0;
+    let mut taking = false;
+    for item in stock.children.iter().filter_map(XMLNode::as_element) {
+        if item.name == "BeginTarget" {
+            taking =
+                attr(item, "target").is_some_and(|id| targets.contains(&id) || id == "HDRBUF_1");
+            copied += usize::from(taking);
+        }
+        if taking {
+            let mut item = item.clone();
+            item.attributes.shift_remove("compute");
+            if let Some(source) = item.attributes.get_mut("sourceRT") {
+                match source.as_str() {
+                    "DEPTH_ASYNC" => *source = "DEPTH_LINEAR".into(),
+                    "DOF_BUFF_1" => *source = "DOF_BUFF_0".into(),
+                    _ => {}
+                }
+            }
+            taking = item.name != "EndTarget";
+            passes.push(XMLNode::Element(item));
+        }
+    }
+    if copied != targets.len() + 1 || taking {
+        return Err(invalid("Unexpected desktop DoF passes"));
+    }
+
+    let mut commands = vec![
+        command(
+            "If",
+            &[
+                ("conditionType", "stage"),
+                ("id", CLEAN),
+                ("enabled", "true"),
+            ],
+        ),
+        command(
+            "If",
+            &[
+                ("conditionType", "variable"),
+                ("id", DOF_VARIABLE),
+                ("test", "greater"),
+                ("value", "0"),
+            ],
+        ),
+    ];
+    const MATERIAL: &str = "materials/DepthOfField.material.mbin";
+    for mode in Focus::MODES {
+        for distance in 0..FOCUS_DISTANCES.len() {
+            for width in 0..FOCUS_WIDTHS.len() {
+                let focus = Focus {
+                    mode,
+                    distance,
+                    width,
+                };
+                let [a, b, c, d] = focus.uniform().map(|value| value.to_string());
+                commands.extend([
+                    command(
+                        "If",
+                        &[
+                            ("conditionType", "variable"),
+                            ("id", DOF_VARIABLE),
+                            ("test", "equal"),
+                            ("value", &focus.selector().to_string()),
+                        ],
+                    ),
+                    command(
+                        "SetUniform",
+                        &[
+                            ("material", MATERIAL),
+                            ("uniform", "gDoFParamsVec4"),
+                            ("a", &a),
+                            ("b", &b),
+                            ("c", &c),
+                            ("d", &d),
+                        ],
+                    ),
+                    command("EndIf", &[]),
+                ]);
+            }
+        }
+    }
+    commands.extend(passes);
+    commands.push(command("EndIf", &[]));
+    commands.push(command("EndIf", &[]));
+    stage(root, "PostProcessResolve")?
+        .children
+        .splice(..0, commands);
+    Ok(())
+}
+
+fn add_lens_flare(root: &mut Element, desktop: &mut Element) -> io::Result<()> {
+    let targets = [
+        "LENS_SUNBUF_A",
+        "LENS_SUNBUF_B",
+        "LENS_BLURBUF",
+        "LENS_FLAREBUF",
+        "LENS_ANASRCBUF",
+        "LENS_ANARESBUF",
+        "LENS_ANABUF_A",
+        "LENS_ANABUF_B",
+    ];
+    add_optical_targets(root, desktop, FLARE_VARIABLE, &targets)?;
+
+    let sun = stage(desktop, "LensSun")?;
+    let first_sun_target = sun
+        .children
+        .iter()
+        .position(|node| {
+            node.as_element().is_some_and(|item| {
+                item.name == "BeginTarget" && attr(item, "target") == Some("LENS_SUNBUF_A")
+            })
+        })
+        .ok_or_else(|| invalid("Missing stock lens flare sunlight input"))?;
+    let mut passes: Vec<_> = sun.children[first_sun_target..]
+        .iter()
+        .filter_map(XMLNode::as_element)
+        .cloned()
+        .collect();
+    for name in ["LensFlare", "LensFlareAnamorphic"] {
+        passes.extend(
+            stage(desktop, name)?
+                .children
+                .iter()
+                .filter_map(XMLNode::as_element)
+                .cloned(),
+        );
+    }
+    for pass in &mut passes {
+        pass.attributes.shift_remove("compute");
+        if let Some(source) = pass.attributes.get_mut("sourceRT") {
+            match source.as_str() {
+                "HDRBUF_0" => *source = "HDRBUF_1".into(),
+                "LENS_BRIGHTBUF" => *source = "BLOOM_BLURBUF_8A".into(),
+                "LENS_EFFECTS" => *source = "BLOOM_BLURBUF_4A".into(),
+                _ => {}
+            }
+        }
+    }
+    let mut commands = vec![
+        command(
+            "If",
+            &[
+                ("conditionType", "stage"),
+                ("id", CLEAN),
+                ("enabled", "true"),
+            ],
+        ),
+        command(
+            "If",
+            &[
+                ("conditionType", "variable"),
+                ("id", FLARE_VARIABLE),
+                ("test", "equal"),
+                ("value", "1"),
+            ],
+        ),
+        // This additive pass needs a defined value in its private target.
+        command("BeginTarget", &[("target", "LENS_ANASRCBUF")]),
+        command("ClearTarget", &[("colBuf0", "true")]),
+        command("EndTarget", &[("flushCB", "true"), ("flushDB", "false")]),
+    ];
+    commands.extend(passes.into_iter().map(XMLNode::Element));
+    commands.extend([
+        command("BeginTarget", &[("target", "HDRBUF_1")]),
+        command("ColourMask", &[("channels", "RGB")]),
+        command(
+            "BindBuffer",
+            &[
+                ("sampler", "gBufferMap"),
+                ("sourceRT", "LENS_FLAREBUF"),
+                ("bufIndex", "0"),
+            ],
+        ),
+        command(
+            "SetContext",
+            &[
+                ("zwrite", "false"),
+                ("colourWrite", "true"),
+                ("cullMode", "none"),
+                ("blendMode", "add"),
+                ("depthTest", "always"),
+            ],
+        ),
+        command(
+            "DrawQuadMT",
+            &[
+                ("material", "materials/PostProcess.material.mbin"),
+                ("context", "COPY_ADD"),
+            ],
+        ),
+        command("UnbindBuffers", &[]),
+        command("EndTarget", &[("flushCB", "true"), ("flushDB", "false")]),
+        command("EndIf", &[]),
+        command("EndIf", &[]),
+    ]);
+    stage(root, "PostProcessResolve")?
+        .children
+        .splice(..0, commands);
+    Ok(())
 }
 
 fn resize(element: &mut Element, width: &str, height: &str, found_target: &mut bool) {
