@@ -9,9 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::settings::{BASE_THUMBNAIL_RESOURCE, Size};
+use crate::settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size};
 
-const STOCK_PIPELINE: &str = "PIPELINES/PIPELINEDEFERREDVR.BIN";
+pub(crate) const STOCK_PIPELINE: &str = "PIPELINES/PIPELINEDEFERREDVR.BIN";
 const STOCK_UI: &str = "SHADERS/UI.SHADER.BIN";
 const SHADER_DIR: &str = "SHADERS/CODE/BIN/PC";
 const STOCK: [(&str, &str); 5] = [
@@ -44,6 +44,10 @@ pub struct Asset {
 
 pub fn renderer_assets(source: &Path, size: Size) -> io::Result<Vec<Asset>> {
     build_renderer(size, |path| fs::read(source.join(path)))
+}
+
+pub(crate) fn sized_photo(stock: &[u8], size: Size) -> io::Result<Vec<u8>> {
+    pipeline::sized(stock, size, false)
 }
 
 pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
@@ -95,7 +99,7 @@ fn build_renderer(
         match path {
             STOCK_PIPELINE => {
                 let stock = pipeline::stock_photo(&bytes)?;
-                add(&size.resource(), pipeline::sized(&stock, size, false)?);
+                add(PHOTO_RESOURCE, sized_photo(&stock, size)?);
                 add(
                     BASE_THUMBNAIL_RESOURCE,
                     pipeline::sized(&stock, Size::BASE_THUMBNAIL, true)?,

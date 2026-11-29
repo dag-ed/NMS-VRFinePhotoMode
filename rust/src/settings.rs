@@ -43,12 +43,9 @@ impl Size {
     pub fn aspect(self) -> f32 {
         self.width as f32 / self.height as f32
     }
-
-    pub fn resource(self) -> String {
-        format!("PIPELINES/NMSVR_PHOTO_{}X{}.BIN", self.width, self.height)
-    }
 }
 
+pub const PHOTO_RESOURCE: &str = "PIPELINES/NMSVR_PHOTO.BIN";
 pub const BASE_THUMBNAIL_RESOURCE: &str = "PIPELINES/NMSVR_BASE_THUMBNAIL.BIN";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]

@@ -16,14 +16,19 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{assets::game_assets, pause, settings::Settings};
+use crate::{
+    assets::{STOCK_PIPELINE, game_assets, sized_photo},
+    pause,
+    settings::{PHOTO_RESOURCE, Settings, Size},
+};
 
 pub(crate) const PACKAGE: &str = "NMSVR_FinePhotoMode_Rust";
 const PROXY: &str = "xinput9_1_0.dll";
 const RECEIPT: &str = "installed.json";
 const JOURNAL: &str = "setup-pending";
-const CONFIG: &str = "vr_photo/photo_settings.json";
-const DIMENSIONS: &str = "dll-photo-size.txt";
+const RESIZE_JOURNAL: &str = "resize-pending";
+pub(crate) const CONFIG: &str = "vr_photo/photo_settings.json";
+pub(crate) const DIMENSIONS: &str = "dll-photo-size.txt";
 const READY: &str = "ready";
 const COMMITTED: &str = "committed";
 const OWNED: &str = "owned";
@@ -33,6 +38,87 @@ const ROLLED_BACK: &str = "rolled-back";
 struct Receipt {
     proxy: String,
     renderer: BTreeMap<PathBuf, String>,
+}
+
+fn setup_lock(package: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .share_mode(0)
+        .open(package.join("setup.lock"))
+}
+
+pub(crate) fn preparation_pending(package: &Path) -> io::Result<bool> {
+    Ok(package.join(JOURNAL).try_exists()? || package.join(RESIZE_JOURNAL).try_exists()?)
+}
+
+/// Runs before the game's entry point. Use filesystem and CPU work only.
+pub(crate) fn prepare_resolution(executable: &Path) -> io::Result<()> {
+    let binaries = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing Binaries directory"))?;
+    let package = binaries.join(PACKAGE);
+    let config = package.join(CONFIG);
+    if !config.try_exists()? {
+        return Ok(());
+    }
+    let _exclusive = setup_lock(&package)?;
+    if package.join(JOURNAL).try_exists()? {
+        return Err(io::Error::other(
+            "Finish the interrupted photo setup with the game closed",
+        ));
+    }
+    let game = binaries
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing game directory"))?;
+    let renderer = game.join("GAMEDATA/MODS").join(PACKAGE);
+    let photo_resource = renderer.join(PHOTO_RESOURCE);
+    let dimensions = package.join(DIMENSIONS);
+    let receipt_path = package.join(RECEIPT);
+    let journal = package.join(RESIZE_JOURNAL);
+    let transaction = Transaction {
+        journal: &journal,
+        targets: &[&photo_resource, &dimensions, &receipt_path],
+    };
+    transaction.recover()?;
+
+    let previous = Size::parse(&fs::read_to_string(&dimensions)?)?;
+    let desired = Settings::load(&config, executable, None)?.size;
+    if previous == desired {
+        return Ok(());
+    }
+    pause::verify_build(executable)?;
+    let mut receipt: Receipt =
+        serde_json::from_slice(&fs::read(&receipt_path)?).map_err(io::Error::other)?;
+    if hash_file(&binaries.join(PROXY))? != receipt.proxy
+        || renderer_inventory(&renderer)? != receipt.renderer
+    {
+        return Err(io::Error::other(
+            "Photo setup files do not match their installation receipt",
+        ));
+    }
+    let stock = fs::read(renderer.join(STOCK_PIPELINE))?;
+    let photo = sized_photo(&stock, desired)?;
+    receipt
+        .renderer
+        .insert(PHOTO_RESOURCE.into(), sha256(&photo));
+    transaction.run(|transaction| {
+        fs::write(transaction.staged(0), photo)?;
+        write_size(&transaction.staged(1), desired)?;
+        write_receipt(&transaction.staged(2), &receipt)
+    })
+}
+
+fn write_size(path: &Path, size: Size) -> io::Result<()> {
+    fs::write(path, format!("{}x{}\n", size.width(), size.height()))
+}
+
+fn write_receipt(path: &Path, receipt: &Receipt) -> io::Result<()> {
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(receipt).map_err(io::Error::other)?,
+    )
 }
 
 pub fn install(folder: &Path) -> io::Result<()> {
@@ -67,16 +153,16 @@ pub fn install(folder: &Path) -> io::Result<()> {
     let assets = package.join("vr_photo/assets");
     let dimensions = package.join(DIMENSIONS);
     let targets = [&renderer, &assets, &dimensions, &proxy, &receipt_path];
-    let _exclusive = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .share_mode(0)
-        .open(package.join("setup.lock"))?;
+    let _exclusive = setup_lock(&package)?;
     let journal = package.join(JOURNAL);
     Transaction {
         journal: &journal,
         targets: &targets,
+    }
+    .recover()?;
+    Transaction {
+        journal: &package.join(RESIZE_JOURNAL),
+        targets: &[&renderer.join(PHOTO_RESOURCE), &dimensions, &receipt_path],
     }
     .recover()?;
 
@@ -122,14 +208,15 @@ pub fn install(folder: &Path) -> io::Result<()> {
     if !dll.starts_with(b"MZ") {
         return Err(io::Error::other("Invalid packaged Windows DLL"));
     }
+    if game_running()? {
+        return Err(io::Error::other("Close No Man's Sky before running setup"));
+    }
     fs::create_dir_all(&mods)?;
-    fs::create_dir(&journal)?;
     let transaction = Transaction {
         journal: &journal,
         targets: &targets,
     };
-    let result = (|| {
-        transaction.mark(OWNED)?;
+    transaction.run(|transaction| {
         fs::create_dir(transaction.staged(0))?;
         fs::create_dir(transaction.staged(1))?;
         let mut received = Receipt {
@@ -146,28 +233,17 @@ pub fn install(folder: &Path) -> io::Result<()> {
                 fs::write(destination, asset.content)?;
             }
         }
-        let size = format!("{}x{}", settings.size.width(), settings.size.height());
-        fs::write(transaction.staged(2), format!("{size}\n"))?;
+        write_size(&transaction.staged(2), settings.size)?;
         fs::write(transaction.staged(3), dll)?;
-        fs::write(
-            transaction.staged(4),
-            serde_json::to_vec_pretty(&received).map_err(io::Error::other)?,
-        )?;
-        transaction.commit()?;
-        println!(
-            "Prepared {size} ({:?}). Start the game in SteamVR.",
-            settings.source
-        );
-        Ok(())
-    })();
-    let recovered = transaction.recover();
-    match (result, recovered) {
-        (Err(error), Err(recovery)) => Err(io::Error::other(format!(
-            "{error}; setup recovery also failed: {recovery}"
-        ))),
-        (Err(error), _) | (_, Err(error)) => Err(error),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+        write_receipt(&transaction.staged(4), &received)
+    })?;
+    println!(
+        "Prepared {}x{} ({:?}). Start the game in SteamVR.",
+        settings.size.width(),
+        settings.size.height(),
+        settings.source,
+    );
+    Ok(())
 }
 
 fn game_running() -> io::Result<bool> {
@@ -250,6 +326,21 @@ struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
+    fn run(&self, stage: impl FnOnce(&Self) -> io::Result<()>) -> io::Result<()> {
+        fs::create_dir(self.journal)?;
+        let result = self
+            .mark(OWNED)
+            .and_then(|()| stage(self))
+            .and_then(|()| self.commit());
+        match (result, self.recover()) {
+            (Err(error), Err(recovery)) => Err(io::Error::other(format!(
+                "{error}; photo setup recovery also failed: {recovery}"
+            ))),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
     fn staged(&self, item: usize) -> PathBuf {
         self.journal.join(format!("new-{item}"))
     }
@@ -285,7 +376,7 @@ impl Transaction<'_> {
         }
         let parent = self.journal.parent().unwrap().canonicalize()?;
         let resolved = self.journal.canonicalize()?;
-        if resolved != parent.join(JOURNAL)
+        if resolved != parent.join(self.journal.file_name().unwrap())
             || fs::symlink_metadata(self.journal)?.file_type().is_symlink()
         {
             return Err(io::Error::other("Unexpected setup journal location"));
@@ -343,6 +434,85 @@ impl Transaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the supported game and an installed staging directory"]
+    fn launch_resizes_only_the_photo_pipeline_and_caches_the_result() -> io::Result<()> {
+        let temp = std::env::temp_dir().canonicalize()?;
+        let root = temp.join(format!("nmsvr-rust-resize-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        struct TestDirectory(PathBuf);
+        impl Drop for TestDirectory {
+            fn drop(&mut self) {
+                if self.0.canonicalize().is_ok_and(|path| path == self.0) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+        }
+        let _cleanup = TestDirectory(root.clone());
+        let binaries = root.join("Binaries");
+        let package = binaries.join(PACKAGE);
+        let renderer = root.join("GAMEDATA/MODS").join(PACKAGE);
+        fs::create_dir_all(package.join("vr_photo"))?;
+        fs::create_dir_all(renderer.join("PIPELINES"))?;
+        let executable = binaries.join("NMS.exe");
+        fs::copy(std::env::var_os("NMSVR_TEST_EXE").unwrap(), &executable)?;
+        let source = PathBuf::from(std::env::var_os("NMSVR_TEST_STAGE").unwrap())
+            .join("GAMEDATA/MODS")
+            .join(PACKAGE);
+        let stock = fs::read(source.join(STOCK_PIPELINE))?;
+        fs::write(renderer.join(STOCK_PIPELINE), &stock)?;
+        let original = Size::new(2560, 1440)?;
+        let desired = Size::new(1920, 1080)?;
+        let photo = renderer.join(PHOTO_RESOURCE);
+        fs::write(&photo, sized_photo(&stock, original)?)?;
+        let proxy = b"unchanged proxy fixture";
+        fs::write(binaries.join(PROXY), proxy)?;
+        let old_receipt = Receipt {
+            proxy: sha256(proxy),
+            renderer: renderer_inventory(&renderer)?,
+        };
+        let receipt = package.join(RECEIPT);
+        write_receipt(&receipt, &old_receipt)?;
+        let dimensions = package.join(DIMENSIONS);
+        write_size(&dimensions, original)?;
+        let config = package.join(CONFIG);
+        fs::write(
+            &config,
+            r#"{"resolution_mode":"custom","width":1920,"height":1080,"vertical_fov":60}"#,
+        )?;
+
+        prepare_resolution(&executable)?;
+        assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, desired);
+        assert_eq!(fs::read(&photo)?, sized_photo(&stock, desired)?);
+        assert_eq!(fs::read(renderer.join(STOCK_PIPELINE))?, stock);
+        assert_eq!(fs::read(binaries.join(PROXY))?, proxy);
+        let updated: Receipt =
+            serde_json::from_slice(&fs::read(&receipt)?).map_err(io::Error::other)?;
+        assert_eq!(updated.proxy, old_receipt.proxy);
+        assert_eq!(updated.renderer, renderer_inventory(&renderer)?);
+
+        let modified = fs::metadata(&photo)?.modified()?;
+        prepare_resolution(&executable)?;
+        assert_eq!(fs::metadata(&photo)?.modified()?, modified);
+        assert!(!preparation_pending(&package)?);
+
+        fs::write(
+            config,
+            r#"{"resolution_mode":"desktop","width":2560,"height":1440,"vertical_fov":60}"#,
+        )?;
+        fs::create_dir(binaries.join("SETTINGS"))?;
+        fs::write(
+            binaries.join("SETTINGS/TKGRAPHICSSETTINGS.MXML"),
+            br#"<Data><Property name="ResolutionWidth" value="1600"/><Property name="ResolutionHeight" value="900"/></Data>"#,
+        )?;
+        prepare_resolution(&executable)?;
+        assert_eq!(
+            Size::parse(&fs::read_to_string(dimensions)?)?,
+            Size::new(1600, 900)?
+        );
+        Ok(())
+    }
 
     #[test]
     fn interrupted_update_restores_old_files_and_removes_new_files() -> io::Result<()> {

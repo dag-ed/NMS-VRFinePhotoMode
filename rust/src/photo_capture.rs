@@ -18,7 +18,7 @@ use crate::{
     memory,
     photo_ui::{self, PHOTO_UI},
     render::{self, PHOTO_STAGE, PhotoStage, Scene, Stage},
-    settings::{BASE_THUMBNAIL_RESOURCE, Size},
+    settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size},
 };
 
 const SIZE_FN: usize = 0x187a870;
@@ -809,8 +809,8 @@ pub(crate) unsafe fn install(
     size: Size,
 ) -> io::Result<()> {
     let renderer = game_data.join("MODS/NMSVR_FinePhotoMode_Rust");
-    let resource = size.resource();
-    if !renderer.join(&resource).is_file() || !renderer.join(BASE_THUMBNAIL_RESOURCE).is_file() {
+    if !renderer.join(PHOTO_RESOURCE).is_file() || !renderer.join(BASE_THUMBNAIL_RESOURCE).is_file()
+    {
         return Err(io::Error::other(
             "Prepared photo and base pipelines are missing",
         ));
@@ -835,7 +835,7 @@ pub(crate) unsafe fn install(
     let capture = Capture {
         base,
         size,
-        resource: CString::new(resource).map_err(io::Error::other)?,
+        resource: CString::new(PHOTO_RESOURCE).map_err(io::Error::other)?,
         art: AddressArt::load(assets, size).ok(),
         engine: unsafe { Engine::for_build(base) },
         photo: Resource::default(),

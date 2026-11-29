@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 
 from build_sized_photo_pipeline import base_thumbnail_pipeline, make_pipeline
-from vr_photo.photo_scene import BASE_THUMBNAIL, resource_name
+from vr_photo.photo_scene import BASE_THUMBNAIL
 
 
 def xml_structure(element):
@@ -31,7 +31,7 @@ def main():
     for path in reference_files:
         assert (args.generated / path).read_bytes() == (args.reference / path).read_bytes(), path
     for path, expected in (
-        (resource_name(args.width, args.height), make_pipeline(stock, args.width, args.height)),
+        ("PIPELINES/NMSVR_PHOTO.BIN", make_pipeline(stock, args.width, args.height)),
         (BASE_THUMBNAIL, base_thumbnail_pipeline(stock)),
     ):
         assert xml_structure(ET.parse(args.generated / path).getroot()) == xml_structure(ET.fromstring(expected)), path

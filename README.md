@@ -15,7 +15,7 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 2. ゲームを終了し、ZIP内の `NMSVR_FinePhotoMode_Rust` フォルダーを、ゲームの `NMS.exe` がある `Binaries` に展開します。
 3. 展開したフォルダー内の `Install.cmd` を実行し、Steamの「プレイ」からVR版を起動します。Pythonや追加のSteam起動オプションは不要です。
 
-Rust版はSteam Frameで長押しによる入場と、宇宙ステーション内および地上でのゲーム内撮影を確認済みです。撮影解像度・画角・グリフ・撮影枠は [操作と設定](research/Photo-Settings.md) を参照してください。
+Rust版はSteam Frameで長押しによる入場と、宇宙ステーション内および地上でのゲーム内撮影を確認済みです。撮影解像度を変更した場合は、次のVR起動時に撮影用の描画素材を自動で更新します。画角・グリフ・撮影枠の設定方法も参照できます。 [操作と設定](research/Photo-Settings.md)
 
 ## ライセンス
 

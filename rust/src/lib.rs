@@ -23,6 +23,7 @@ use std::ffi::{CString, OsStr, c_void};
 use std::io;
 use std::path::Path;
 use std::ptr::null;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HINSTANCE, TRUE};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
@@ -30,6 +31,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::CreateThread;
 use windows_sys::core::BOOL;
+
+static RESIZE_ERROR: OnceLock<io::Error> = OnceLock::new();
 
 fn vr_requested(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> bool {
     let mut args = args.into_iter().peekable();
@@ -64,6 +67,9 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
     if !is_game(&executable) || !vr_requested(std::env::args_os().skip(1)) {
         return 0;
     }
+    if let Some(error) = RESIZE_ERROR.get() {
+        debug_error("photo resolution update unavailable", error);
+    }
     let result = pause::verify_build(&executable).and_then(|()| {
         // The executable hash was checked above. A null name selects this process's image.
         let image = unsafe { GetModuleHandleW(null()) };
@@ -76,9 +82,17 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
             debug_error("chest armour unavailable", &error);
         }
         if let Some(binaries) = executable.parent() {
-            let file = binaries.join("NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json");
+            let package = binaries.join(installer::PACKAGE);
+            let file = package.join(installer::CONFIG);
             if file.is_file() {
-                let controls = unsafe { photo_ui::install(image as usize, &executable, file) };
+                let controls = installer::preparation_pending(&package).and_then(|pending| {
+                    if pending {
+                        return Err(io::Error::other(
+                            "The photo setup must finish before loading",
+                        ));
+                    }
+                    unsafe { photo_ui::install(image as usize, &executable, file) }
+                });
                 let runtime = controls.and_then(|()| {
                     let (settings, _) = photo_ui::game()
                         .and_then(|game| game.camera())
@@ -86,7 +100,7 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
                     let data = binaries
                         .parent()
                         .ok_or_else(|| io::Error::other("Missing game directory"))?;
-                    let art = binaries.join("NMSVR_FinePhotoMode_Rust/vr_photo/assets");
+                    let art = package.join("vr_photo/assets");
                     unsafe {
                         photo_capture::install(
                             image as usize,
@@ -110,8 +124,18 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "system" fn DllMain(_: HINSTANCE, reason: u32, _: *mut c_void) -> BOOL {
+unsafe extern "system" fn DllMain(_: HINSTANCE, reason: u32, reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
+        // The proxy is a static import. Complete file-only preparation before NMS
+        // can discover its loose MOD files. Hook installation runs on the worker.
+        if !reserved.is_null()
+            && let Ok(executable) = std::env::current_exe()
+            && is_game(&executable)
+            && vr_requested(std::env::args_os().skip(1))
+            && let Err(error) = installer::prepare_resolution(&executable)
+        {
+            let _ = RESIZE_ERROR.set(error);
+        }
         // Windows waits until DLL entry points return before starting the worker.
         // The proxy is an import of NMS.exe and stays mapped until process exit.
         let thread = unsafe {

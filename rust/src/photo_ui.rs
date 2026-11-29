@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     hooks::{self, Hook},
+    installer::DIMENSIONS,
     memory, openvr_frame, openvr_input, photo_capture,
     settings::{Settings, Size},
 };
@@ -250,7 +251,7 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::other("Missing package path"))?;
-    let size = match fs::read_to_string(package.join("dll-photo-size.txt")) {
+    let size = match fs::read_to_string(package.join(DIMENSIONS)) {
         Ok(marker) => Some(Size::parse(&marker)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
