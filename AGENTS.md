@@ -2,15 +2,15 @@
 
 ## ドキュメントと作業範囲
 
-- ルートの `README.md` は利用者向けです。機能、対応環境、インストール、操作・設定、ライセンスを案内します。ビルド、GitHub Actions、タグ付け、リリースの手順は `CONTRIBUTING.md` に置きます。Rust版の配布ZIPに入る利用者向けの導入案内は `research/README-rust-photo.md` です。
-- 個別の変更範囲と完了条件は依頼やIssueで確認します。継続して守る仕様を変更した場合は、[VRフォトモード仕様](docs/spec/vr-photo.md) と、影響する利用者向けの説明を更新します。実装の仕組み、確認した条件と結果、未確定の点は [技術資料](research/notes/index.md) に記録します。
+- ルートの `README.md` は利用者向けです。機能、対応環境、インストール、操作・設定、ライセンスを案内します。ビルド、GitHub Actions、タグ付け、リリースの手順は `CONTRIBUTING.md` に置きます。Rust版の配布ZIPに入る利用者向けの導入案内は `docs/user/install.md` です。
+- 個別の変更範囲と完了条件は依頼やIssueで確認します。継続して守る仕様を変更した場合は、[VRフォトモード仕様](docs/spec/vr-photo.md) と、影響する利用者向けの説明を更新します。実装の仕組み、確認した条件と結果、未確定の点は [技術資料](docs/development/index.md) に記録します。
 - ローカルの変更やコミットを確認し、依頼に必要な差分だけを扱います。リモートへのpush、タグの送信、リリースの公開は利用者の許可を得て行います。ゲーム本体・稼働中のMOD・通常セーブを操作する場合も、依頼された範囲に従います。
 
 ## 実装の入口
 
 - 配布DLLは `rust/src/lib.rs` から初期化します。`photo_capture.rs` が撮影命令、描画設定の切り替え、復帰、グリフ合成を扱い、`photo_ui.rs` と `openvr_*.rs` が入退場、入力、撮影枠を扱います。
-- `rust/src/bin/prepare_renderer.rs` と `rust/src/installer.rs` がセットアップの入口です。撮影素材は `rust/src/assets.rs` で生成し、設定の既定値は `research/vr_photo/photo_settings.json` にあります。
-- ゲーム更新時は実行ファイルのSHA-256を扱う `rust/src/pause.rs` と、フック、素材生成、セットアップの対象箇所を照合します。OpenVRの関数テーブルは対象バージョンの公式ヘッダーと照合します。旧Python版の `research/vr_photo/` とC++版の `native/` は既存の動作や素材生成との比較に使えます。
+- `rust/src/bin/prepare_renderer.rs` と `rust/src/installer.rs` がセットアップの入口です。撮影素材は `rust/src/assets.rs` で生成し、設定の既定値は `packaging/photo_settings.json` にあります。
+- ゲーム更新時は実行ファイルのSHA-256を扱う `rust/src/pause.rs` と、フック、素材生成、セットアップの対象箇所を照合します。OpenVRの関数テーブルは対象バージョンの公式ヘッダーと照合します。旧版の動作や素材生成を比較する場合は、[設計の経緯](docs/development/history.md) から当時のソースを参照します。
 
 ## 仕様に関わる変更
 
@@ -19,15 +19,15 @@
 
 ## セーブを使う検証
 
-1. 通常プレイの最新状態を基準にします。ゲームを終了してSteamの同期を確認し、`py -3.13 research/save_guard.py backup` と `verify <バックアップID>` でバックアップを照合します。
-2. セーブを切り替える際は、ゲームとSteamを終了した状態で `research/save_guard.py` の `isolate <バックアップID>` を使います。Steam Cloudを一時変更した場合は元の状態を記録し、同期で通常セーブが混ざらないようにします。比較用セーブには `checkpoint` と `reset` を使います。通常セーブでしか発生しにくい性能問題は、通常セーブの検証用コピーで調べます。
+1. 通常プレイの最新状態を基準にします。ゲームを終了してSteamの同期を確認し、`py -3.13 tools/save/save_guard.py backup` と `verify <バックアップID>` でバックアップを照合します。
+2. セーブを切り替える際は、ゲームとSteamを終了した状態で `tools/save/save_guard.py` の `isolate <バックアップID>` を使います。Steam Cloudを一時変更した場合は元の状態を記録し、同期で通常セーブが混ざらないようにします。比較用セーブには `checkpoint` と `reset` を使います。通常セーブでしか発生しにくい性能問題は、通常セーブの検証用コピーで調べます。
 3. 検証後はゲームとSteamを終了し、`restore` を実行して元の通常セーブとの一致を確認します。一時的に変更した起動設定、配布版と検証版の切り替え、Steam Cloudなども元の状態に戻します。中断後は `status` で状態を確認してから復元を続けます。
 
 ## 変更の検証と配布
 
 - 描画差は、同じセーブ地点・構図・時刻・設定をできる限りそろえて、非VRのゲーム内写真、VR表示、VRのゲーム内写真を比べます。疑わしい工程は同じシャッターで処理前後を観測します。性能は撮影前、通常プレイへの復帰後、再入場と再撮影後のフレーム時間やGPUメモリを比較します。再入場で重くなる場合は、描画リソースの確保・解放と実際の描画を分けて調べます。
-- 入力・描画・復元の変更では、対象の既存テストを実行します。準備済みの環境では PowerShell から `& './.venv-3.13/Scripts/python.exe' -m unittest discover -s research -p 'test_*.py'` を使えます。一部のテストは `build/` の抽出済みパイプラインや解析用依存を使います。実行したテスト、仮想HMD、実機で確認した範囲をそれぞれ記録します。
-- ローカルとGitHub ActionsのRust配布ビルドは `build_rust_release.ps1` を使います。配布ZIPには `LICENSE` と依存ライセンスを含めます。セットアップ実行ファイルは各利用者のSteamインストールからゲーム由来の素材を生成します。ゲームの実行ファイル、抽出素材、セーブ、ログ、端末固有の設定は作業用フォルダーで管理します。
+- 入力・描画・復元の変更では、対象の既存テストを実行します。配布コードは `cargo test --manifest-path rust/Cargo.toml --locked`、セーブ保護ツールは `py -3.13 -m unittest discover -s tools/save -p 'test_*.py'` で確認します。対応ゲーム実行ファイルやステージング先を使うテストは [検証手順](docs/development/verification.md#コードとオフラインの確認) を参照し、実行したテスト、仮想HMD、実機で確認した範囲をそれぞれ記録します。
+- ローカルとGitHub ActionsのRust配布ビルドは `packaging/build.ps1` を使います。配布ZIPには `LICENSE` と依存ライセンスを含めます。セットアップ実行ファイルは各利用者のSteamインストールからゲーム由来の素材を生成します。ゲームの実行ファイル、抽出素材、セーブ、ログ、端末固有の設定は作業用フォルダーで管理します。
 
 ## バージョンとタグ
 

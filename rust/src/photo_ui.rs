@@ -316,8 +316,7 @@ mod tests {
         let image =
             unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES) };
         assert!(!image.is_null(), "{}", io::Error::last_os_error());
-        let config =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../research/vr_photo/photo_settings.json");
+        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/photo_settings.json");
         unsafe { install(image as usize, &executable, config) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);

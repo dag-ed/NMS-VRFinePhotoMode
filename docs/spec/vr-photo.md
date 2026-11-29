@@ -1,6 +1,6 @@
 # VRフォトモード仕様
 
-Windows Steam版のSteamVRで使う、ゲーム内フォトモードと基地写真の撮影仕様です。インストールと日常の操作は [利用者向けREADME](../../README.md) と [導入案内](../../research/README-rust-photo.md) にあります。
+Windows Steam版のSteamVRで使う、ゲーム内フォトモードと基地写真の撮影仕様です。インストールと日常の操作は [利用者向けREADME](../../README.md) と [導入案内](../user/install.md) にあります。
 
 配布版はRust製のWindows DLLで、セットアップ後はSteamの通常のVR起動で動作する。撮影用パイプラインはセットアップで初回生成し、設定された解像度が変わった場合は次回のVR起動時に更新する。
 

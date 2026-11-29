@@ -1,0 +1,9 @@
+{
+  "resolution_mode": "desktop",
+  "width": 2560,
+  "height": 1440,
+  "vertical_fov": 60,
+  "show_frame": true,
+  "include_glyphs": true,
+  "enable_photo_shortcut": true
+}

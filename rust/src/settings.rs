@@ -188,7 +188,7 @@ fn desktop_resolution(xml: &[u8]) -> io::Result<Size> {
 mod tests {
     use super::*;
 
-    const STOCK: &str = include_str!("../../research/vr_photo/photo_settings.json");
+    const STOCK: &str = include_str!("../../packaging/photo_settings.json");
 
     #[test]
     fn default_uses_desktop_and_prepared_size_overrides_it() {

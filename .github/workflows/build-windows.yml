@@ -3,7 +3,7 @@ name: Build Windows ZIP
 on:
   workflow_dispatch:
   push:
-    branches: [main, codex/rust-port]
+    branches: [main]
     tags: ["v*"]
   pull_request:
 
@@ -24,7 +24,7 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component rust-docs
       - name: Build and verify the Rust ZIP
-        run: ./build_rust_release.ps1
+        run: ./packaging/build.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: package
         with:
