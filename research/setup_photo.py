@@ -5,14 +5,13 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import winreg
 
 from build_stock_photo_effects import STOCK, PIPELINE, build
-from photo_environment import ensure_environment
+from photo_environment import PYTHON_REQUIREMENT, ensure_environment, supported_python
 from start_steam_photo import STOCK_EFFECTS, trial_assets
 from vr_photo.stock_builds import BUILD_186923
 
@@ -114,8 +113,8 @@ def main():
     parser.add_argument("--game", type=Path, help="No Man's Sky installation directory")
     parser.add_argument("--copy-launch-option", action="store_true", help="Copy the Steam launch option")
     args = parser.parse_args()
-    if sys.version_info[:2] != (3, 11) or struct.calcsize("P") != 8:
-        parser.error("Run this setup using 64-bit Windows Python 3.11.")
+    if not supported_python():
+        parser.error(f"Run this setup using {PYTHON_REQUIREMENT}.")
     try:
         game = args.game.resolve() if args.game else steam_game()
         with (game / "Binaries/NMS.exe").open("rb") as stream:

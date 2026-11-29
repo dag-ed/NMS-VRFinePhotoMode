@@ -1,8 +1,22 @@
 """Install dependencies into the dedicated photo mod virtual environment."""
 from pathlib import Path
 import subprocess
+import sys
+import sysconfig
 from tempfile import NamedTemporaryFile
 import venv
+
+
+PYTHON_VERSION = (3, 13)
+PYTHON_SERIES = ".".join(map(str, PYTHON_VERSION))
+PYTHON_REQUIREMENT = f"Windows x64 CPython {PYTHON_SERIES} (standard build)"
+
+
+def supported_python():
+    return (sys.implementation.name == "cpython"
+            and sys.version_info[:2] == PYTHON_VERSION
+            and sysconfig.get_platform() == "win-amd64"
+            and not sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
 def headless_pymhf(environment):
@@ -26,7 +40,7 @@ def headless_pymhf(environment):
 
 
 def ensure_environment(root):
-    environment = root / ".venv"
+    environment = root / f".venv-{PYTHON_SERIES}"
     python = environment / "Scripts/python.exe"
     if not python.is_file():
         print("Creating the photo mod's Python environment", flush=True)

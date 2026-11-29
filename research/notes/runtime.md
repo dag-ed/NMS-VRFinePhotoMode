@@ -32,6 +32,14 @@ SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビル
 ## 初回セットアップと梱包
 
 - 配布ZIPにはPythonのコード、`photo_frame.dll`、`photo_button.dll`、`vr_chest_armour.dll`、設定・導入文書・ライセンスが入る。プロジェクト本体はzlibライセンス。OpenVRとMinHookのライセンスを添付する。ゲームのシェーダー、フォント、グリフ、抽出済みパイプラインはインストール先のゲーム素材を入力に生成する。 [梱包ファイル表](../package_vr_photo.py) · [ライセンス](../../LICENSE)
-- 配布版の `Install.cmd` は、展開先からセットアップを呼び、Steamの起動オプションをコピーする。`setup_photo.py` はSteamのレジストリとライブラリ情報、アプリのマニフェストからインストールを見つける。候補が一つに決まらない場合は `--game` が使える。対応実行ファイルを確認し、専用 `.venv` に固定依存を導入する。HGPAKtoolで必要なゲーム素材だけを抽出し、生成ファイルのハッシュを確認して配置する。既設の描画素材は同じ内容を照合して再利用する。 [インストール入口](../Install.cmd) · [初回セットアップ](../setup_photo.py) · [依存一覧](../../requirements.txt)
-- ビルド側は64ビットWindows Python 3.11とVisual Studio 2022のx64ツールチェーンを使う。OpenVR 2.15.6のヘッダーはハッシュで固定し、MinHookのヘッダーとライブラリは固定バージョンのcyminhook wheelから取得する。pyMHF 0.2.5のインポート時に生じる対話コンソール初期化は専用仮想環境の読み込みガードで抑える。SPIR-Vの対応箇所はPythonで処理し、配布ビルドと初回セットアップにVulkan SDKを要求しない。 [配布ビルド](../../build_release.py) · [仮想環境](../photo_environment.py)
+- 配布版の `Install.cmd` は、展開先からセットアップを呼び、Steamの起動オプションをコピーする。`setup_photo.py` はSteamのレジストリとライブラリ情報、アプリのマニフェストからインストールを見つける。候補が一つに決まらない場合は `--game` が使える。対応実行ファイルを確認し、専用 `.venv-3.13` に固定依存を導入する。HGPAKtoolで必要なゲーム素材だけを抽出し、生成ファイルのハッシュを確認して配置する。既設の描画素材は同じ内容を照合して再利用する。 [インストール入口](../Install.cmd) · [初回セットアップ](../setup_photo.py) · [依存一覧](../../requirements.txt)
+- ビルド側はWindows x64版の標準CPython 3.13とVisual Studio 2022のx64ツールチェーンを使う。OpenVR 2.15.6のヘッダーはハッシュで固定し、MinHookのヘッダーとライブラリは固定バージョンのcyminhook wheelから取得する。pyMHF 0.2.5のインポート時に生じる対話コンソール初期化は専用仮想環境の読み込みガードで抑える。SPIR-Vの対応箇所はPythonで処理し、配布ビルドと初回セットアップにVulkan SDKを要求しない。 [配布ビルド](../../build_release.py) · [仮想環境](../photo_environment.py)
 - ゲームを置かない環境でもDLLのコンパイル、入力状態機械のテスト、ZIPの空フォルダーへの展開、収録ファイルの一致、主要DLLのロードを確認できる。ゲーム資産からの再生成と再セットアップも、実インストールを入力にして検証用の配置先で照合した。GitHub Actionsは同じビルダーを使い、バージョンタグではその実行の成果物をリリースに添付する。 [GitHub Actions](../../.github/workflows/build-windows.yml) · [配布手順](../../CONTRIBUTING.md)
+
+## Python 3.13への移行
+
+旧版はWindows x64のPython 3.11を使う。3.11のセキュリティ修正は2027年10月まで予定されているが、Python公式のWindows用バイナリ配布は3.11.9で終了した。3.13は2029年10月までセキュリティサポートが予定され、2026年11月29日の公式Windows配布一覧で `3.13-64` は3.13.17を指す。新しい環境は旧版の `.venv` と別に作り、Steamの起動オプションを更新して切り替える。 [Pythonのサポート表](https://devguide.python.org/versions/) · [Python 3.11の配布方針](https://www.python.org/downloads/release/python-31118/) · [公式Windows配布一覧](https://www.python.org/ftp/python/index-windows.json)
+
+CPython 3.13.17 x64では固定依存をWindowsのwheelだけで導入でき、既存テスト28件と配布ZIPビルドが通った。ZIPを展開した検証先で実ゲームの素材から描画資産を生成し、セットアップと起動オプションの出力を確認した。別途、テスト用プロセスで `pyrun-injected` による3.13の起動とpyMHF・NMS.pyのインポートを確認した。3.13でのVRゲーム内撮影は未検証。
+
+3.14.10 x64では、pyMHF 0.2.5が `pymem[speed]` 経由で要求する `regex==2024.9.11` にCPython 3.14用wheelがなく、同じ方法で依存を導入できなかった。対応版を再検討するときは依存のメタデータに加え、ネイティブ拡張のwheel、ZIPからのセットアップ、VRゲーム内でのロードと撮影を確認する。 [pyMHF](https://pypi.org/project/pymhf/0.2.5/) · [PyMem](https://pypi.org/project/Pymem/1.14.0/) · [regexの配布ファイル](https://pypi.org/project/regex/2024.9.11/#files)

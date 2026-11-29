@@ -31,7 +31,7 @@ $env:SteamAppId = '275850'
 $env:SteamGameId = '275850'
 $modPackage = '<セットアップ済みの配布版の展開先>'
 $nmsExe = '<Steamライブラリ内のNMS.exe>'
-$modPython = Join-Path $modPackage '.venv/Scripts/python.exe'
+$modPython = Join-Path $modPackage '.venv-3.13/Scripts/python.exe'
 & $modPython (Join-Path $modPackage 'start_steam_photo.py') $nmsExe -HmdEnable 1
 ```
 
@@ -44,9 +44,9 @@ VRのゲーム画面を確認し、左・右の仮想入力を使う。MOD使用
 ```powershell
 $handState = '<準備スクリプトが出力したHandState>'
 $control = './research/set_test_hand.py'
-py -3.11 $control --state-file $handState right --press first --seconds 0.45
-py -3.11 $control --state-file $handState right --angles 0 -15 0
-py -3.11 $control --state-file $handState right --press trigger --seconds 0.45
+py -3.13 $control --state-file $handState right --press first --seconds 0.45
+py -3.13 $control --state-file $handState right --angles 0 -15 0
+py -3.13 $control --state-file $handState right --press trigger --seconds 0.45
 ```
 
 | 値 | 操作 |

@@ -2,6 +2,7 @@
 /dist/
 /installed/
 .venv/
+.venv-3.13/
 /PLAN.md
 __pycache__/
 *.dll

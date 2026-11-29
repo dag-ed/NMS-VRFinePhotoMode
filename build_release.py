@@ -3,13 +3,12 @@ import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import sysconfig
 from urllib.request import urlopen
 
-from research.photo_environment import ensure_environment
+from research.photo_environment import PYTHON_REQUIREMENT, ensure_environment, supported_python
 
 
 ROOT = Path(__file__).resolve().parent
@@ -65,8 +64,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--openvr-include", type=Path, help="Reuse an existing OpenVR 2.15.6 include folder.")
     args = parser.parse_args()
-    if sys.platform != "win32" or sys.version_info[:2] != (3, 11) or struct.calcsize("P") != 8:
-        parser.error("Run this build using 64-bit Windows Python 3.11.")
+    if not supported_python():
+        parser.error(f"Run this build using {PYTHON_REQUIREMENT}.")
     try:
         if sys.prefix == sys.base_prefix:
             python = ensure_environment(ROOT)

@@ -1,8 +1,8 @@
 @echo off
-py -3.11 "%~dp0setup_photo.py" --copy-launch-option
+py -3.13 "%~dp0setup_photo.py" --copy-launch-option
 if errorlevel 1 (
     echo.
-    echo Setup failed. Check the message above and verify that 64-bit Python 3.11 is installed.
+    echo Setup failed. Check the message above and see the Python 3.13 installation steps in README.md.
     pause
     exit /b 1
 )

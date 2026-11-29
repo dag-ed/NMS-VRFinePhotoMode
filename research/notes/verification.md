@@ -28,14 +28,14 @@
 現行の開発環境で以下を実行できる。`check_stock_photo_pause.py` と `test_vr_chest_armour.py` は対象ゲームファイル、`pefile`、`unicorn` などを使う。互換性の検査のためにゲーム実行ファイルをテストプロセスへマップし、インポートの解決とゲームの初期化を省いて対象の実行経路を比較する。旧7.14のオフラインツールには、対象の旧実行ファイルを明示して使う。
 
 ```powershell
-& './.venv/Scripts/python.exe' -m unittest discover -s research -p 'test_*.py'
-& './.venv/Scripts/python.exe' research/check_stock_photo_pause.py
-& './.venv/Scripts/python.exe' research/test_vr_chest_armour.py
+& './.venv-3.13/Scripts/python.exe' -m unittest discover -s research -p 'test_*.py'
+& './.venv-3.13/Scripts/python.exe' research/check_stock_photo_pause.py
+& './.venv-3.13/Scripts/python.exe' research/test_vr_chest_armour.py
 ```
 
 | 範囲 | 既存の検証 |
 | --- | --- |
-| 現行の単体テスト | 24件。撮影チケットの先行・重複・失効、撮影状態コピー、基地のモード、枠、遅延読み戻しとグリフ、全身表示と復元、サイズ・雲のステージ、セーブ保護。 |
+| 現行の単体テスト | 28件。撮影チケットの先行・重複・失効、撮影状態コピー、基地のモード、枠、遅延読み戻しとグリフ、全身表示と復元、設定・サイズ・雲のステージ、セーブ保護。 |
 | 停止のネイティブ経路 | 512条件。非VR基準と、フックが入ったVR／非VRの停止要求、時間刻み、退出時の結果を比較。 |
 | 胸部プレート | 24条件。本人・ネットワークモデル、VR／非VR、装備有無、他の呼び出し元を比較。対応するDLLを使う。 |
 | コントローラーと梱包 | `build_release.py` でC++状態機械テスト、ZIP展開とファイル照合、主要モジュールとDLLのロード。抽出・セットアップの動作はステージング先とSteamの実データを使う追加確認。 |

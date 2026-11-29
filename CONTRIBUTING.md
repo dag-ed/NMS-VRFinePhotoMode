@@ -8,10 +8,10 @@
 
 ## ソースからのビルド
 
-64ビットPython 3.11と、Visual Studio 2022の「C++によるデスクトップ開発」ワークロードを用意します。
+[Windows x64版のPython 3.13](research/README-stock-photo.md#windowsへのpython導入) と、Visual Studio 2022の「C++によるデスクトップ開発」ワークロードを用意します。
 
 ```powershell
-py -3.11 build_release.py
+py -3.13 build_release.py
 ```
 
 このコマンドで依存関係とOpenVRヘッダーを取得し、DLLのコンパイルとテスト、ZIPの展開検査を行います。出力は `dist/NMSVR_FinePhotoMode_Windows.zip` です。配布ZIPにはMODのコードとDLLが入り、ゲーム由来の素材は各利用者のSteamインストールから生成します。
