@@ -34,7 +34,13 @@ def main():
         name = "NMSVR_FinePhotoMode_Windows"
     output = root / "dist" / (name + ".zip")
     output.parent.mkdir(exist_ok=True)
-    files = {Path("README.md"): research / "README-stock-photo.md"}
+    files = {
+        Path("README.md"): research / "README-stock-photo.md",
+        Path("LICENSE"): root / "LICENSE",
+    }
+    for filename in ("OpenVR.txt", "MinHook.txt"):
+        path = Path("licenses") / filename
+        files[path] = root / path
     for filename in ("start_steam_photo.py", "build_sized_photo_pipeline.py"):
         files[Path(filename)] = research / filename
     modules = (
@@ -58,9 +64,6 @@ def main():
         files[Path("WATER-DIAGNOSTIC.md")] = research / "README-water-diagnostic.md"
     if args.portable:
         files[Path("requirements.txt")] = root / "requirements.txt"
-        for filename in ("OpenVR.txt", "MinHook.txt"):
-            path = Path("licenses") / filename
-            files[path] = root / path
         for filename in ("setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
                          "build_combine_comparison.py", "prepare_vr_address_assets.py"):
             files[Path(filename)] = research / filename

@@ -15,23 +15,6 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 
 Steamのインストールを自動で見つけられない場合は、`--game` にゲームのフォルダーを指定します。操作や設定の詳細は [導入手順](research/README-stock-photo.md) にあります。
 
-## ソースからのビルド
+## ライセンス
 
-64ビットPython 3.11と、Visual Studio 2022の「C++によるデスクトップ開発」ワークロードを用意します。
-
-```powershell
-py -3.11 build_release.py
-```
-
-このコマンドで依存関係とOpenVRヘッダーを取得し、DLLのコンパイルとテスト、ZIPの展開検査を行います。出力は `dist/NMSVR_FinePhotoMode_Windows.zip` です。GitHub Actionsも同じコマンドを使います。配布ZIPにはMODのコードとDLLが入り、ゲーム由来の素材は各自のSteamインストールから生成します。
-
-## リリース
-
-配布したいコミットに `v1.2.3` のようなバージョンタグを付け、タグをpushすると、GitHub Actionsがビルド結果のZIPを添付して、同名のGitHub Releaseを公開します。タグは実際に配布するバージョンに置き換えてください。
-
-```powershell
-git tag -a v1.2.3 -m "Release v1.2.3"
-git push origin refs/tags/v1.2.3
-```
-
-`main` へのpush、プルリクエスト、手動実行のZIPは、**Build Windows ZIP** のArtifactsで取得できます。
+MOD本体のコードは [zlibライセンス](LICENSE)（SPDX ID `Zlib`）で配布します。OpenVRとMinHookのライセンスは [licenses](licenses/) にあります。

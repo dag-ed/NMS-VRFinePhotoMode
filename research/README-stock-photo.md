@@ -25,3 +25,7 @@ Windows Steam版・内部ビルド186923用です。マルチプレイ設定の�
 3. SteamVRで起動します。起動記録は展開先の `vr_photo/logs` に残ります。
 
 既存のローカル開発ZIPを使う場合は、準備済みの `NMSVR_PhotoStockEffects_186686.completed` フォルダーをゲームの `GAMEDATA` に置き、撮影用のPython環境で `start_steam_photo.py` を指定します。
+
+## ライセンス
+
+MOD本体のコードはzlibライセンス（SPDX ID `Zlib`）で配布します。展開先の `LICENSE` に本文があり、`licenses` にOpenVRとMinHookのライセンスがあります。
