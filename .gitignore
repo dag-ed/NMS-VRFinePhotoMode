@@ -1,5 +1,6 @@
 /build/
 /dist/
+/rust/target/
 /installed/
 .venv/
 .venv-3.13/

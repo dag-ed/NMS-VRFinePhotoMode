@@ -1,6 +1,7 @@
 """Photo command matching regressions. Run with the project's photo SDK Python."""
 from pathlib import Path
 import sys
+from threading import Lock
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -33,6 +34,74 @@ class PhotoDispatchTests(unittest.TestCase):
         self.shot.record_submission(13)
         self.assertFalse(self.shot.claim_dispatch(12, restore_pending=False))
         self.assertFalse(self.shot.claim_dispatch(13, restore_pending=False))
+
+
+class PhotoDispatchRestoreTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = object.__new__(StockEffects186686)
+        self.mod.dispatch_trace = PhotoDispatch(camera_field=8, scene=1, target=2, pipeline=3, index=4)
+        self.mod.dispatch_trace.record_submission(12)
+        self.mod.pending_restore = None
+        self.mod.retry_restore = False
+        self.mod.calls = SimpleNamespace()
+        self.mod.trace_lock = Lock()
+        self.mod.scene = SimpleNamespace(value=1)
+        self.mod.local_photo = Mock(return_value=True)
+        self.mod.matches_photo_target = Mock(return_value=True)
+        self.mod.find_stage = Mock(return_value=4)
+        self.stage = 0
+        self.mod.get_stage = lambda *_: self.stage
+        self.mod.set_stage = Mock(side_effect=self.set_stage)
+        self.mod.log_mask_stages = Mock()
+
+        def read_field(address, ticket):
+            ticket.value = {108: 12, 208: 14}[address]
+            return True
+
+        self.mod.read_field = read_field
+
+    def set_stage(self, pipeline, kind, index, field, value):
+        self.assertEqual((pipeline, kind, index, field), (3, STAGES, 4, ENABLED))
+        self.stage = value
+
+    def test_nested_view_keeps_outer_stage_active_until_outer_view_returns(self):
+        self.mod.view_dispatched(100)
+        self.assertEqual(self.stage, 1)
+        self.mod.view_dispatched(200)
+        self.mod.view_dispatch_finished(200)
+        self.assertEqual(self.stage, 1)
+        self.mod.view_dispatch_finished(100)
+        self.assertEqual(self.stage, 0)
+        self.assertIsNone(self.mod.pending_restore)
+        self.assertEqual([call.args[-1] for call in self.mod.set_stage.call_args_list], [1, 0])
+
+    def test_activation_failure_after_write_restores_stage(self):
+        def fail_after_write(*args):
+            self.set_stage(*args)
+            if args[-1] == 1:
+                raise RuntimeError("activation failed after writing")
+
+        self.mod.set_stage.side_effect = fail_after_write
+        with self.assertLogs("NMS.VRPhoto", "ERROR"):
+            self.mod.view_dispatched(100)
+        self.mod.view_dispatch_finished(100)
+        self.assertEqual(self.stage, 0)
+        self.assertIsNone(self.mod.pending_restore)
+        self.assertEqual([call.args[-1] for call in self.mod.set_stage.call_args_list], [1, 0])
+
+    def test_failed_restore_can_retry_against_the_same_stage(self):
+        self.mod.view_dispatched(100)
+        self.mod.set_stage.side_effect = RuntimeError("restore failed before writing")
+        with self.assertLogs("NMS.VRPhoto", "ERROR"):
+            self.mod.view_dispatch_finished(100)
+        self.assertEqual(self.stage, 1)
+        self.assertTrue(self.mod.retry_restore)
+        self.assertIs(self.mod.pending_restore, self.mod.dispatch_trace)
+        self.mod.set_stage.side_effect = self.set_stage
+        self.mod.restore_photo_stage()
+        self.assertEqual(self.stage, 0)
+        self.assertFalse(self.mod.retry_restore)
+        self.assertIsNone(self.mod.pending_restore)
 
 
 class BaseThumbnailTests(unittest.TestCase):

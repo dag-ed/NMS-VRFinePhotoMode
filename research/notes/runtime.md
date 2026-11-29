@@ -55,3 +55,26 @@ CPython 3.13.17 x64では固定依存をWindowsのwheelだけで導入でき、�
 2026年11月29日の仮想HMD検証では、WindowsのPATHにシステムのディレクトリだけを置き、旧フォトMODのSteam起動オプションを一時退避した状態でSteamからVRを起動した。DLLが同梱CPython 3.13.17を起動し、pyMHFが撮影MODと8個のフックを読み込んだ。隔離したクリエイティブセーブでゲーム内シャッターを2回使い、非VR設定に従った2560×1440のJPEGが2枚保存された。仮想TouchのYを約0.85秒長押しした初回の写真にはゲームのログメニューが写った。約0.60秒で入り直した写真にはログメニューが写らず、雲・地形とグリフ・銀河名を確認できた。退出後の時間停止解除と通常セーブ・起動設定の復元も確認した。メニューの写り込みが従来版でも再現するか、物理HMDでの撮影と非VR側での影響は未確認。 [仮想HMDでの検証手順](virtual-hmd.md)
 
 v0.2.0では両ZIPの展開と主要モジュールのロードを確認した。DLL版は別フォルダーに展開し、同梱ランタイムだけで初回導入、撮影用パイプラインの2560×1440から1920×1080への再生成、寸法マーカー不一致からの復旧、同名の別DLLを保護する動作を確認した。続く実機検証では、DLL版のロード、2560×1440での4枚の読み戻し、2回のフォトモード退出後に時間停止が解除されたことをログで確認した。実機検証後の配布ビルドはDLL版ZIPを生成する。 [DLL版の導入手順](../README-dll-photo.md) · [リリースビルド](../../CONTRIBUTING.md)
+
+## Rust版の時間停止試作
+
+`rust/` のWindows x64向けDLLは、システムのXInputへ既存の4関数を同じ序数で転送する。初期化はDLLの読み込み後に実行し、VRで起動した `NMS.exe` のSHA-256と時間停止判定のメモリ内容を照合してから、非VRと共通の判定を使うよう設定する。通常起動と未対応ビルドではゲーム標準の処理を使う。
+
+MSVC向けRustツールチェーンとVisual StudioのC++ビルドツールを用意し、リポジトリのルートから実行する。
+
+```powershell
+cargo test --manifest-path rust/Cargo.toml --locked
+cargo build --manifest-path rust/Cargo.toml --release --locked
+```
+
+対応ビルドの実行ファイルを使ったオフライン比較では、ゲームを起動せずにテストプロセスへ読み込む。既存のPython検証環境で以下を実行し、`NMSVR_TEST_EXE` は手元のインストール先に合わせる。
+
+```powershell
+New-Item -ItemType Directory -Force -Path build | Out-Null
+$env:NMSVR_TEST_EXE = 'C:/SteamLibrary/steamapps/common/No Man''s Sky/Binaries/NMS.exe'
+$env:NMSVR_PAUSE_DECISION_OUT = Join-Path (Get-Location) 'build/rust-pause-decision.bin'
+cargo test --manifest-path rust/Cargo.toml --locked -- --ignored
+py -3.13 research/check_stock_photo_pause.py --game $env:NMSVR_TEST_EXE --rust-decision $env:NMSVR_PAUSE_DECISION_OUT
+```
+
+試作では、RustとPythonが作る停止判定が一致し、参加者の有無、時間刻み、退出を含む512条件が非VR版と一致した。別のテスト用プログラムで、WindowsによるDLLの自動読み込み、XInputの転送、VR指定時の未対応ビルド検出を確認した。この試作の対象は時間停止まで。ゲーム内シャッターとHMDでの確認は今後の段階で行う。 [Rustの起動処理](../../rust/src/lib.rs) · [オフライン比較](../check_stock_photo_pause.py)
