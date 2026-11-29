@@ -1,0 +1,85 @@
+param(
+    [string]$Cargo = 'cargo',
+    [switch]$Offline
+)
+
+$ErrorActionPreference = 'Stop'
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $cargoPath = (Get-Command $Cargo -CommandType Application).Source
+    $manifest = 'rust/Cargo.toml'
+    $flags = @('--manifest-path', $manifest, '--locked', '--target', 'x86_64-pc-windows-msvc')
+    if ($Offline) { $flags += '--offline' }
+    & $cargoPath test @flags
+    if ($LASTEXITCODE) { throw 'Rust tests failed.' }
+    & $cargoPath build @flags --release
+    if ($LASTEXITCODE) { throw 'Rust packaging build failed.' }
+
+    $metadataFlags = @('--manifest-path', $manifest, '--locked', '--format-version', '1', '--filter-platform', 'x86_64-pc-windows-msvc')
+    if ($Offline) { $metadataFlags += '--offline' }
+    $metadata = & $cargoPath metadata @metadataFlags | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Could not read Cargo dependency metadata.' }
+
+    $staging = Join-Path $PSScriptRoot ('build/rust-package-' + [guid]::NewGuid().ToString('N'))
+    $name = 'NMSVR_FinePhotoMode_Rust'
+    $package = Join-Path $staging $name
+    $licenses = Join-Path $package 'licenses'
+    New-Item -ItemType Directory -Path $licenses, (Join-Path $package 'vr_photo') -Force | Out-Null
+    $output = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc/release'
+    Copy-Item -LiteralPath (Join-Path $output 'xinput9_1_0.dll') -Destination (Join-Path $package 'photo-proxy.dll')
+    Copy-Item -LiteralPath (Join-Path $output 'prepare_renderer.exe') -Destination (Join-Path $package 'SetupPhoto.exe')
+    Copy-Item -LiteralPath 'research/README-rust-photo.md' -Destination (Join-Path $package 'README.md')
+    Copy-Item -LiteralPath 'research/Install-Rust.cmd' -Destination (Join-Path $package 'Install.cmd')
+    Copy-Item -LiteralPath 'LICENSE','research/Photo-Settings.md' -Destination $package
+    Copy-Item -LiteralPath 'research/vr_photo/photo_settings.json' -Destination (Join-Path $package 'vr_photo/photo_settings.json')
+
+    $dependencies = @($metadata.packages | Where-Object source | Sort-Object name,version)
+    $dependencies | ForEach-Object { '{0} {1} - {2}' -f $_.name, $_.version, $_.license } |
+        Set-Content -LiteralPath (Join-Path $licenses 'Cargo-dependencies.txt') -Encoding UTF8
+    foreach ($dependency in $dependencies) {
+        $source = Split-Path -LiteralPath $dependency.manifest_path
+        $target = Join-Path $licenses ("{0}-{1}" -f $dependency.name, $dependency.version)
+        $notices = @(Get-ChildItem -LiteralPath $source -File | Where-Object Name -Match '^(LICEN[CS]E|COPYING|COPYRIGHT|UNLICENSE|NOTICE)')
+        if ($dependency.license_file) {
+            $notices += Get-Item -LiteralPath (Join-Path $source $dependency.license_file)
+        }
+        if ($dependency.name -eq 'minhook-sys') {
+            $notices += Get-Item -LiteralPath (Join-Path $source 'minhook/LICENSE.txt')
+        }
+        if ($dependency.name -eq 'bcdec_rs' -and $dependency.version -eq '0.2.1') {
+            $notices += Get-Item -LiteralPath 'rust/licenses/bcdec_rs-0.2.1-MIT.txt','rust/licenses/bcdec-original.txt'
+        }
+        if (!$notices) { throw "Missing license for $($dependency.name)." }
+        New-Item -ItemType Directory -Path $target | Out-Null
+        Copy-Item -LiteralPath ($notices | Select-Object -ExpandProperty FullName -Unique) -Destination $target
+    }
+    $rustc = Join-Path (Split-Path -LiteralPath $cargoPath) 'rustc.exe'
+    $sysroot = & $rustc --print sysroot
+    if ($LASTEXITCODE) { throw 'Could not locate the Rust standard-library notices.' }
+    $rustDocuments = Join-Path $sysroot 'share/doc/rust'
+    $rustNotices = Join-Path $licenses 'Rust-standard-library'
+    New-Item -ItemType Directory -Path $rustNotices | Out-Null
+    Copy-Item -LiteralPath (Join-Path $rustDocuments 'COPYRIGHT-library.html') -Destination $rustNotices
+    Copy-Item -LiteralPath (Join-Path $rustDocuments 'licenses') -Destination $rustNotices -Recurse
+
+    $dist = Join-Path $PSScriptRoot 'dist'
+    New-Item -ItemType Directory -Path $dist -Force | Out-Null
+    $zip = Join-Path $dist "$name.zip"
+    $temporaryZip = "$staging.zip"
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($staging, $temporaryZip)
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($temporaryZip)
+    try {
+        foreach ($file in 'photo-proxy.dll','SetupPhoto.exe','Install.cmd','README.md','vr_photo/photo_settings.json','LICENSE') {
+            if (!$archive.GetEntry("$name/$file")) { throw "ZIP entry missing: $file" }
+        }
+        if ($archive.Entries.Name -match '^(python.*|pymhf|NMS.exe)$') {
+            throw 'The Rust ZIP includes an unexpected runtime or game executable.'
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    Move-Item -LiteralPath $temporaryZip -Destination $zip -Force
+    Write-Output $zip
+} finally {
+    Pop-Location
+}

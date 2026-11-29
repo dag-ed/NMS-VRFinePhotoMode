@@ -1,4 +1,5 @@
 """Compare stock and trial chest selection without launching NMS or opening a save."""
+import argparse
 import ctypes as C
 from hashlib import file_digest
 from itertools import product
@@ -44,18 +45,23 @@ def run(pe, base, tables, model, vr, equipped, remote_vr, library=()):
 
 
 def main():
-    with GAME.open("rb") as stream:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", type=Path, default=GAME)
+    parser.add_argument("--dll", type=Path, default=ROOT / "build/vr-chest/vr_chest_armour.dll")
+    args = parser.parse_args()
+    game = args.game.resolve(strict=True)
+    with game.open("rb") as stream:
         assert file_digest(stream, "sha256").hexdigest() == "966bad4d8a665dd65a593c5e55f0a8e8b5029ffaae176f016c4b283a46630075"
     kernel = C.WinDLL("kernel32", use_last_error=True)
     kernel.LoadLibraryExW.argtypes = [C.c_wchar_p, C.c_void_p, C.c_uint32]
     kernel.LoadLibraryExW.restype = C.c_void_p
-    base = kernel.LoadLibraryExW(str(GAME), None, 1)  # No game initialization
+    base = kernel.LoadLibraryExW(str(game), None, 1)  # No game initialization
     if not base:
         raise C.WinError(C.get_last_error())
     def slots():
         return {t: C.c_void_p.from_address(base + t + 0x30).value for t in (LOCAL, NETWORK, FULL_SIM)}
     before = slots()
-    dll_path = ROOT / "build/vr-chest/vr_chest_armour.dll"
+    dll_path = args.dll.resolve(strict=True)
     dll = C.CDLL(str(dll_path))
     assert dll.install_vr_chest_armour() == 0
     after = slots()
@@ -67,7 +73,7 @@ def main():
             if section.Name.rstrip(b"\0") in (b".text", b".rdata", b".data"):
                 start = dll._handle + section.VirtualAddress
                 library.append((start, C.string_at(start, section.Misc_VirtualSize)))
-    with pefile.PE(str(GAME), fast_load=True) as pe:
+    with pefile.PE(str(game), fast_load=True) as pe:
         cases = 0
         for model, vr, equipped, remote_vr in product(before, (False, True), (False, True), (False, True)):
             args = model, vr, equipped, remote_vr

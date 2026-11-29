@@ -1,0 +1,203 @@
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Matches a game's queued render command to one shutter invocation.
+pub struct DispatchTicket {
+    expires_at: Instant,
+    submitted: Option<u64>,
+    early: Vec<u64>,
+    claimed: bool,
+}
+
+impl DispatchTicket {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            expires_at: now + Duration::from_secs(8),
+            submitted: None,
+            early: Vec::new(),
+            claimed: false,
+        }
+    }
+
+    pub fn expired(&self, now: Instant) -> bool {
+        now >= self.expires_at
+    }
+
+    pub(crate) fn can_match(&self, now: Instant) -> bool {
+        !self.claimed && !self.expired(now)
+    }
+
+    pub fn submit(&mut self, now: Instant, ticket: u64) {
+        if !self.can_match(now) || ticket & 0x8000_0000 != 0 {
+            return;
+        }
+        if self.submitted.is_some() || self.early.contains(&ticket) {
+            self.claimed = true;
+            return;
+        }
+        self.submitted = Some(ticket);
+    }
+
+    pub fn claim(&mut self, now: Instant, ticket: u64, restore_pending: bool) -> bool {
+        if !self.can_match(now) {
+            return false;
+        }
+        match self.submitted {
+            None => {
+                if self.early.len() >= 64 {
+                    self.claimed = true;
+                } else if !self.early.contains(&ticket) {
+                    self.early.push(ticket);
+                }
+                false
+            }
+            Some(submitted) if submitted == ticket && !restore_pending => {
+                self.claimed = true;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// Readback can happen after another shot or after the user closes photo mode.
+pub struct PendingAddresses<T>(VecDeque<(usize, T)>);
+
+impl<T> Default for PendingAddresses<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T> PendingAddresses<T> {
+    pub fn record(&mut self, texture: usize, address: Option<T>) {
+        self.take(texture);
+        if let Some(address) = address {
+            if self.0.len() >= 64 {
+                self.0.pop_front();
+            }
+            self.0.push_back((texture, address));
+        }
+    }
+
+    pub fn take(&mut self, texture: usize) -> Option<T> {
+        let index = self.0.iter().position(|entry| entry.0 == texture)?;
+        self.0.remove(index).map(|(_, address)| address)
+    }
+}
+
+pub fn portal_glyphs(compact: [u16; 6], planet_index: u16) -> String {
+    let [x, z, y, _, system, _] = compact;
+    let planet = planet_index.wrapping_add(1).min(15);
+    let system = system.min(4095);
+    format!(
+        "{planet:X}{system:03X}{:02X}{:03X}{:03X}",
+        y & 255,
+        z & 4095,
+        x & 4095
+    )
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose(pub [[f32; 4]; 4]);
+
+impl Pose {
+    pub fn from_eye(self, origin: [f32; 3]) -> Option<Self> {
+        if !self.0.iter().flatten().all(|lane| lane.is_finite())
+            || !origin
+                .iter()
+                .all(|axis| axis.is_finite() && axis.abs() <= 0.2)
+        {
+            return None;
+        }
+        let mut result = self;
+        for lane in 0..4 {
+            let shift = origin
+                .iter()
+                .enumerate()
+                .map(|(axis, amount)| f64::from(*amount) * f64::from(self.0[axis][lane]))
+                .sum::<f64>();
+            result.0[3][lane] = (f64::from(self.0[3][lane]) + shift) as f32;
+        }
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tickets_match_at_most_once_after_the_previous_stage_resets() {
+        let now = Instant::now();
+        let big_ticket = (2 << 32) + 12;
+        let mut ticket = DispatchTicket::new(now);
+        ticket.submit(now, big_ticket);
+        assert!(!ticket.claim(now, 12, false));
+        assert!(!ticket.claim(now, big_ticket, true));
+        assert!(ticket.claim(now, big_ticket, false));
+        assert!(!ticket.claim(now, big_ticket, false));
+    }
+
+    #[test]
+    fn rejects_early_ambiguous_and_expired_tickets() {
+        let now = Instant::now();
+        let mut early = DispatchTicket::new(now);
+        assert!(!early.claim(now, 12, false));
+        early.submit(now, 12);
+        assert!(!early.claim(now, 12, false));
+        let mut ambiguous = DispatchTicket::new(now);
+        ambiguous.submit(now, 13);
+        ambiguous.submit(now, 14);
+        assert!(!ambiguous.claim(now, 13, false));
+        assert!(!ambiguous.claim(now, 14, false));
+        let mut expired = DispatchTicket::new(now);
+        expired.submit(now, 15);
+        assert!(!expired.claim(now + Duration::from_secs(8), 15, false));
+        let mut invalid = DispatchTicket::new(now);
+        invalid.submit(now, 0x8000_0000);
+        assert!(!invalid.claim(now, 0x8000_0000, false));
+    }
+
+    #[test]
+    fn saved_glyphs_stay_with_the_texture_and_reuse_clears_stale_data() {
+        let mut addresses = PendingAddresses::default();
+        addresses.record(1, Some("previous shutter"));
+        addresses.record(2, Some("next shutter"));
+        assert_eq!(addresses.take(1), Some("previous shutter"));
+        addresses.record(2, None);
+        assert_eq!(addresses.take(2), None);
+        for texture in 1..=65 {
+            addresses.record(texture, Some("more shots"));
+        }
+        assert!(addresses.take(1).is_none());
+        assert_eq!(addresses.take(65), Some("more shots"));
+    }
+
+    #[test]
+    fn glyph_address_uses_the_stock_clamping_and_component_order() {
+        assert_eq!(
+            portal_glyphs([0x1234, 0xabcd, 0x123, 0, 0xabc, 9], 1),
+            "2ABC23BCD234"
+        );
+        assert_eq!(
+            portal_glyphs([0, 0, 0, 0, u16::MAX, 0], u16::MAX),
+            "0FFF00000000"
+        );
+    }
+
+    #[test]
+    fn eye_pose_translates_all_four_lanes_and_rejects_invalid_input() {
+        assert_eq!(std::mem::align_of::<Pose>(), 16);
+        let pose = Pose([
+            [1., 0., 0., 1.],
+            [0., 1., 0., 2.],
+            [0., 0., 1., 3.],
+            [1., 2., 3., 4.],
+        ]);
+        let adjusted = pose.from_eye([0.125, -0.125, 0.125]).unwrap();
+        assert_eq!(adjusted.0[3], [1.125, 1.875, 3.125, 4.25]);
+        assert!(pose.from_eye([f32::NAN, 0., 0.]).is_none());
+    }
+}

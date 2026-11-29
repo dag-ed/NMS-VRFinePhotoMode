@@ -1,0 +1,374 @@
+use std::io;
+
+use regex::bytes::{Captures, Regex};
+use xmltree::{Element, EmitterConfig, XMLNode};
+
+use super::{invalid, replace_once};
+use crate::settings::Size;
+
+const CLEAN: &str = "PhotoCleanCapture";
+const FOVEATED_OFF: &str = "PhotoFoveatedDisabled";
+const STOCK_ONLY: &[u8] = br#"<If conditionType="stage" id="PhotoCleanCapture" enabled="false" />"#;
+
+pub fn stock_photo(data: &[u8]) -> io::Result<Vec<u8>> {
+    let hidden_mesh = Regex::new(r"<DrawHiddenAreaMesh\b[^>]*?/>").unwrap();
+    if hidden_mesh.find_iter(data).count() != 3 {
+        return Err(invalid("Unexpected VR hidden-area meshes"));
+    }
+    let data = hidden_mesh.replace_all(data, |cap: &Captures| {
+        [STOCK_ONLY, b"\n        ", &cap[0], b"\n      <EndIf />"].concat()
+    });
+    let shader = Regex::new(r#"<DrawQuadMT [^>]*context="SCREENEFFECT_VR"[^>]*/>"#).unwrap();
+    let draw = shader
+        .find(&data)
+        .ok_or_else(|| invalid("Missing VR final composite draw"))?
+        .as_bytes();
+    if shader.find_iter(&data).count() != 1 {
+        return Err(invalid("Ambiguous VR final composite draw"));
+    }
+    let alternate = replace_once(draw, b"SCREENEFFECT_VR", b"NMSPHOTO_VR")?;
+    let data = replace_once(&data, draw, &guard(draw, &alternate, b"\n      "))?;
+
+    let data = patch_stage(&data, br#"<Stage id="Combine">"#, |combine| {
+        let stencil = br#"stencilMode="maskRead" stencilMask="128" stencilRef="0""#;
+        let contexts = Regex::new(r"<SetContext\b[^>]*?/>").unwrap();
+        let masked: Vec<_> = contexts
+            .find_iter(combine)
+            .map(|item| item.as_bytes())
+            .filter(|context| context.windows(stencil.len()).any(|part| part == stencil))
+            .collect();
+        let [masked] = masked.as_slice() else {
+            return Err(invalid("Unexpected stencil settings"));
+        };
+        let photo = replace_once(masked, stencil, br#"stencilMode="disabled""#)?;
+        replace_once(combine, masked, &guard(masked, &photo, b"\n          "))
+    })?;
+    let data = patch_stage(&data, br#"<Stage id="VolumetricFog""#, |fog| {
+        let per_eye = Regex::new(r#"(<UpdateVariable id="GroupCountX"\s+operation="set" sourceType="variable" source="FroxelSizeX" />\s*)(<UpdateVariable id="GroupCountX"\s+operation="div" value="2" />)"#).unwrap();
+        if per_eye.find_iter(fog).count() != 2 {
+            return Err(invalid(
+                "Unexpected per-eye fog prepare and integrate dispatches",
+            ));
+        }
+        Ok(per_eye
+            .replace_all(fog, |cap: &Captures| {
+                [
+                    &cap[1],
+                    STOCK_ONLY,
+                    b"\n          ",
+                    &cap[2],
+                    b"\n        <EndIf />",
+                ]
+                .concat()
+            })
+            .into_owned())
+    })?;
+    replace_once(
+        &data,
+        b"</CommandQueue>",
+        b"<Stage id=\"PhotoCleanCapture\" enabled=\"false\"></Stage>\n  </CommandQueue>",
+    )
+}
+
+fn guard(stock: &[u8], alternate: &[u8], sep: &[u8]) -> Vec<u8> {
+    [STOCK_ONLY, stock, b"<Else />", alternate, b"<EndIf />"].join(sep)
+}
+
+fn patch_stage(
+    data: &[u8],
+    start: &[u8],
+    patch: impl FnOnce(&[u8]) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
+    let first = data
+        .windows(start.len())
+        .position(|part| part == start)
+        .ok_or_else(|| invalid("Missing expected stock pipeline stage"))?;
+    let end = data[first..]
+        .windows(8)
+        .position(|part| part == b"</Stage>")
+        .ok_or_else(|| invalid("Unclosed stock pipeline stage"))?
+        + first;
+    let updated = patch(&data[first..end])?;
+    Ok([&data[..first], &updated, &data[end..]].concat())
+}
+
+fn attr<'a>(node: &'a Element, name: &str) -> Option<&'a str> {
+    node.attributes.get(name).map(String::as_str)
+}
+
+fn tag(node: &XMLNode, name: &str) -> bool {
+    node.as_element()
+        .is_some_and(|element| element.name == name)
+}
+
+fn stage<'a>(root: &'a mut Element, id: &str) -> io::Result<&'a mut Element> {
+    find_stage(root, id).ok_or_else(|| invalid(format!("Missing stage {id}")))
+}
+
+fn find_stage<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Element> {
+    if element.name == "Stage" && attr(element, "id") == Some(id) {
+        return Some(element);
+    }
+    element
+        .children
+        .iter_mut()
+        .filter_map(XMLNode::as_mut_element)
+        .find_map(|child| find_stage(child, id))
+}
+
+fn command(name: &str, attributes: &[(&str, &str)]) -> XMLNode {
+    let mut element = Element::new(name);
+    element.attributes.extend(
+        attributes
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into())),
+    );
+    XMLNode::Element(element)
+}
+
+pub fn sized(data: &[u8], size: Size, base: bool) -> io::Result<Vec<u8>> {
+    let mut root = Element::parse(data).map_err(io::Error::other)?;
+    stage(&mut root, CLEAN)?;
+    let mut found_target = false;
+    resize(
+        &mut root,
+        &size.width().to_string(),
+        &size.height().to_string(),
+        &mut found_target,
+    );
+    if !found_target {
+        return Err(invalid("No render targets in stock pipeline"));
+    }
+    let queue = root
+        .get_mut_child("CommandQueue")
+        .ok_or_else(|| invalid("Missing command queue"))?;
+    queue.children.push(command(
+        "Stage",
+        &[("id", FOVEATED_OFF), ("enabled", "false")],
+    ));
+    sky_inputs(&mut root)?;
+    if base {
+        base_output(stage(&mut root, "Combine")?)?;
+    }
+    let mut bytes = Vec::new();
+    root.write_with_config(
+        &mut bytes,
+        EmitterConfig::new().write_document_declaration(false),
+    )
+    .map_err(io::Error::other)?;
+    Ok(bytes)
+}
+
+fn resize(element: &mut Element, width: &str, height: &str, found_target: &mut bool) {
+    if element.name == "RenderTarget" {
+        *found_target = true;
+        if !element.attributes.contains_key("width") && !element.attributes.contains_key("height") {
+            for (key, value) in [
+                ("width", width),
+                ("height", height),
+                ("resScaling", "false"),
+                ("applyDrs", "false"),
+            ] {
+                element.attributes.insert(key.into(), value.into());
+            }
+            element.attributes.shift_remove("crossPipeShareId");
+            if attr(element, "depthBufUsesBB") == Some("true") {
+                element
+                    .attributes
+                    .insert("depthBufUsesBB".into(), "false".into());
+            }
+        }
+    }
+    if element.name == "Stage" {
+        element
+            .children
+            .retain(|child| !tag(child, "UpdateFoveatedRendering"));
+        for child in element
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+        {
+            for (key, value) in [
+                ("ShadingRate", "Image"),
+                ("vrsImageAutoVR", "true"),
+                ("fsrMode", "distort"),
+            ] {
+                if attr(child, key) == Some(value) {
+                    child.attributes.shift_remove(key);
+                }
+            }
+            for key in ["conditionType", "type"] {
+                if attr(child, key) == Some("foveated") {
+                    child.attributes.insert(key.into(), "stage".into());
+                    child.attributes.insert("id".into(), FOVEATED_OFF.into());
+                }
+            }
+        }
+    }
+    for child in element
+        .children
+        .iter_mut()
+        .filter_map(XMLNode::as_mut_element)
+    {
+        resize(child, width, height, found_target);
+    }
+}
+
+fn sky_inputs(root: &mut Element) -> io::Result<()> {
+    let water_mask = stage(root, "MeshWaterMask")?;
+    let neutral = water_mask
+        .children
+        .windows(4)
+        .find(|block| {
+            block
+                .iter()
+                .zip(["BeginTarget", "ColourMask", "ClearTarget", "EndTarget"])
+                .all(|(node, name)| tag(node, name))
+                && block[0].as_element().is_some_and(|node| {
+                    node.attributes.len() == 1
+                        && attr(node, "target") == Some("DEPTH_EXCLUSION_VOLUMES")
+                })
+                && block[2].as_element().is_some_and(|node| {
+                    attr(node, "col_R") == Some("1.0") && attr(node, "colBuf0") == Some("true")
+                })
+        })
+        .ok_or_else(|| invalid("Missing stock cloud exclusion initialization"))?
+        .to_vec();
+    let opaque = stage(root, "Attributes")?;
+    if !opaque
+        .children
+        .last()
+        .is_some_and(|node| tag(node, "EndTarget"))
+    {
+        return Err(invalid("Unexpected opaque target layout"));
+    }
+    opaque.children.extend(neutral);
+
+    let depth = stage(root, "MeshWaterDepthCopyFrontForVolumetrics")?;
+    let mut commands = std::mem::take(&mut depth.children);
+    let targets: Vec<_> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            let element = node.as_element()?;
+            (element.name == "BeginTarget").then_some((index, attr(element, "target")))
+        })
+        .collect();
+    let [
+        (_, Some("DEPTH_WATER_LINEAR")),
+        (ordinary, Some("DEPTH_WATER_LINEAR")),
+        (down, Some("DEPTH_WATER_DOWN")),
+    ] = targets.as_slice()
+    else {
+        return Err(invalid("Unexpected water depth targets"));
+    };
+    let (ordinary, down) = (*ordinary, *down);
+    if !commands
+        .first()
+        .and_then(XMLNode::as_element)
+        .is_some_and(|node| attr(node, "source") == Some("WaterRenderer_MeshedDeferred"))
+        || !commands.last().is_some_and(|node| tag(node, "EndIf"))
+        || !tag(&commands[ordinary - 1], "Else")
+        || !tag(&commands[down - 1], "EndIf")
+    {
+        return Err(invalid("Missing dry depth fallback"));
+    }
+    let fallback = commands[ordinary..down - 1].to_vec();
+    let close = commands.pop().unwrap();
+    commands.splice(
+        down..down,
+        std::iter::once(command("Else", &[]))
+            .chain(fallback)
+            .chain(Some(close)),
+    );
+    for draw in commands.iter_mut().filter_map(XMLNode::as_mut_element) {
+        if draw.name == "DrawQuadMT" {
+            draw.attributes.shift_remove("compute");
+        }
+    }
+    depth.children = commands;
+
+    let clouds = stage(root, "CloudsForWorldsAsync")?;
+    let find = |name: &str, key_value: Option<(&str, &str)>| -> io::Result<usize> {
+        let mut positions = clouds
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let value = node.as_element()?;
+                (value.name == name
+                    && key_value.is_none_or(|(key, expected)| attr(value, key) == Some(expected)))
+                .then_some(index)
+            });
+        let position = positions
+            .next()
+            .ok_or_else(|| invalid(format!("Missing cloud stage command {name}")))?;
+        if positions.next().is_some() {
+            return Err(invalid(format!("Ambiguous cloud command {name}")));
+        }
+        Ok(position)
+    };
+    let swap = find("SwapTargets", None)?;
+    let history = find("BindBuffer", Some(("frameIdx", "prev")))?;
+    let resolve = find("DrawQuad", Some(("context", "CLOUDS_TEMPORAL")))?;
+    let swap_node = clouds.children[swap].as_element().unwrap();
+    let history_node = clouds.children[history].as_element().unwrap();
+    if attr(swap_node, "targetA") != Some("CLOUDS_FINAL")
+        || attr(swap_node, "targetB") != Some("CLOUDS_HISTORY")
+        || attr(history_node, "sampler") != Some("gBuffer2Map")
+        || attr(history_node, "sourceRT") != Some("CLOUDS_HISTORY")
+        || history >= resolve
+    {
+        return Err(invalid("Unexpected stock clouds history setup"));
+    }
+    let history_node = clouds.children[history].as_mut_element().unwrap();
+    history_node
+        .attributes
+        .insert("sourceRT".into(), "CLOUDS_COLOUR".into());
+    history_node.attributes.shift_remove("frameIdx");
+    clouds.children.remove(swap);
+    clouds
+        .children
+        .insert(1, command("SyncGraphicsToCompute", &[("compute", "async")]));
+    clouds.children.insert(
+        clouds.children.len() - 1,
+        command("SyncComputeToGraphics", &[("compute", "async")]),
+    );
+    Ok(())
+}
+
+fn base_output(combine: &mut Element) -> io::Result<()> {
+    let mut count = 0;
+    let mut commands = Vec::new();
+    for node in std::mem::take(&mut combine.children) {
+        if let Some(discard) = node
+            .as_element()
+            .filter(|element| element.name == "DiscardTargetContents")
+        {
+            if discard.attributes.len() != 1 || attr(discard, "colBuf0") != Some("true") {
+                return Err(invalid("Unexpected base thumbnail output branch"));
+            }
+            count += 1;
+            commands.push(command(
+                "ClearTarget",
+                &[
+                    ("depthBuf", "false"),
+                    ("colBuf0", "true"),
+                    ("col_R", "0.0"),
+                    ("col_G", "0.0"),
+                    ("col_B", "0.0"),
+                    ("col_A", "1.0"),
+                ],
+            ));
+            commands.push(command("ColourMask", &[("channels", "RGB")]));
+        } else {
+            commands.push(node);
+        }
+    }
+    if count != 3 {
+        return Err(invalid("Expected three base thumbnail output branches"));
+    }
+    commands.push(command("ColourMask", &[("channels", "RGBA")]));
+    combine.children = commands;
+    Ok(())
+}

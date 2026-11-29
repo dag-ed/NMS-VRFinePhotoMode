@@ -1,11 +1,26 @@
 #![cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 
+mod armour;
+mod caller;
+mod hooks;
+mod memory;
+mod openvr_frame;
+mod openvr_input;
 mod pause;
+mod photo_capture;
+mod photo_ui;
 mod xinput;
 
-use std::ffi::{OsStr, c_void};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+pub mod address;
+pub mod assets;
+pub mod button;
+pub mod capture;
+pub mod installer;
+pub mod render;
+pub mod settings;
+
+use std::ffi::{CString, OsStr, c_void};
+use std::io;
 use std::path::Path;
 use std::ptr::null;
 
@@ -36,21 +51,9 @@ fn is_game(executable: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("NMS.exe"))
 }
 
-fn log_result(executable: &Path, result: &io::Result<bool>) -> io::Result<()> {
-    let binaries = executable
-        .parent()
-        .ok_or_else(|| io::Error::other("Could not locate the game directory"))?;
-    let folder = binaries.join("NMSVR_FinePhotoMode_Rust").join("logs");
-    fs::create_dir_all(&folder)?;
-    let mut log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(folder.join("pause.log"))?;
-    let pid = std::process::id();
-    match result {
-        Ok(true) => writeln!(log, "PID {pid}: Native photo pause enabled"),
-        Ok(false) => writeln!(log, "PID {pid}: Native photo pause already enabled"),
-        Err(error) => writeln!(log, "PID {pid}: Native photo pause unavailable: {error}"),
+fn debug_error(context: &str, error: &io::Error) {
+    if let Ok(message) = CString::new(format!("NMSVR Photo Rust: {context}: {error}\n")) {
+        unsafe { OutputDebugStringA(message.as_ptr().cast()) };
     }
 }
 
@@ -68,17 +71,40 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: The validated executable is mapped for the lifetime of this process.
-        unsafe { pause::install(image.cast()) }
+        let pause = unsafe { pause::install(image.cast()) };
+        if let Err(error) = unsafe { armour::install(image.cast()) } {
+            debug_error("chest armour unavailable", &error);
+        }
+        if let Some(binaries) = executable.parent() {
+            let file = binaries.join("NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json");
+            if file.is_file() {
+                let controls = unsafe { photo_ui::install(image as usize, &executable, file) };
+                let runtime = controls.and_then(|()| {
+                    let (settings, _) = photo_ui::game()
+                        .and_then(|game| game.camera())
+                        .ok_or_else(|| io::Error::other("Photo settings unavailable"))?;
+                    let data = binaries
+                        .parent()
+                        .ok_or_else(|| io::Error::other("Missing game directory"))?;
+                    let art = binaries.join("NMSVR_FinePhotoMode_Rust/vr_photo/assets");
+                    unsafe {
+                        photo_capture::install(
+                            image as usize,
+                            &art,
+                            &data.join("GAMEDATA"),
+                            settings.size,
+                        )
+                    }
+                });
+                if let Err(error) = runtime {
+                    debug_error("capture initialization failed", &error);
+                }
+            }
+        }
+        pause
     });
-    if log_result(&executable, &result).is_err() {
-        // SAFETY: The debug message is a static NUL-terminated string.
-        unsafe {
-            OutputDebugStringA(
-                c"NMSVR Photo Rust: could not write the pause log."
-                    .as_ptr()
-                    .cast(),
-            )
-        };
+    if let Err(error) = result {
+        debug_error("native photo pause unavailable", &error);
     }
     0
 }

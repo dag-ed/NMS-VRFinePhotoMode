@@ -3,7 +3,7 @@ name: Build Windows ZIP
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, codex/rust-port]
     tags: ["v*"]
   pull_request:
 
@@ -13,24 +13,23 @@ permissions:
 jobs:
   windows-zip:
     runs-on: windows-2022
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
     outputs:
       artifact-id: ${{ steps.package.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          architecture: x64
-          cache: pip
-      - name: Build and verify the DLL ZIP
-        run: python build_release.py
+      - name: Install the Rust toolchain
+        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component rust-docs
+      - name: Build and verify the Rust ZIP
+        run: ./build_rust_release.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: package
         with:
-          name: NMSVR_FinePhotoMode_DLL
-          path: dist/NMSVR_FinePhotoMode_DLL.zip
+          name: NMSVR_FinePhotoMode_Rust
+          path: dist/NMSVR_FinePhotoMode_Rust.zip
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -55,6 +54,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          dll_zip=dist/NMSVR_FinePhotoMode_DLL.zip
-          test -s "$dll_zip"
-          gh release create "$RELEASE_TAG" "$dll_zip" --verify-tag --title "$RELEASE_TAG" --generate-notes
+          rust_zip=dist/NMSVR_FinePhotoMode_Rust.zip
+          test -s "$rust_zip"
+          gh release create "$RELEASE_TAG" "$rust_zip" --verify-tag --title "$RELEASE_TAG" --generate-notes

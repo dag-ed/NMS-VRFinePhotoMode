@@ -4,7 +4,7 @@ use std::path::Path;
 use std::ptr;
 
 use sha2::{Digest, Sha256};
-use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, ReadProcessMemory};
+use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_WRITECOPY, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -31,28 +31,7 @@ pub(crate) fn verify_build(path: &Path) -> io::Result<()> {
 }
 
 fn read_decision(image: *mut u8) -> io::Result<[u8; DECISION_SIZE]> {
-    let mut decision = [0u8; DECISION_SIZE];
-    let mut read = 0;
-    // SAFETY: The output buffer covers the full read. Windows checks the source pages.
-    let ok = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            image.wrapping_add(DECISION).cast(),
-            decision.as_mut_ptr().cast(),
-            decision.len(),
-            &mut read,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if read != decision.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "Incomplete photo pause decision",
-        ));
-    }
-    Ok(decision)
+    crate::memory::read(image.wrapping_add(DECISION))
 }
 
 fn needs_change(mut decision: [u8; DECISION_SIZE], expected: [u8; 32]) -> io::Result<bool> {
