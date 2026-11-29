@@ -32,6 +32,8 @@ Windows x64のMSVC向けRustツールチェーンと、Visual Studio 2022の「C
 
 [Build Windows ZIP](.github/workflows/build-windows.yml) は同じビルドコマンドを使います。`main` へのpush、プルリクエスト、手動実行のZIPは、各実行のArtifactsで取得できます。
 
+`main` の成功ビルドでCargoの依存クレートとそのコンパイル結果をキャッシュします。プルリクエストやリリースタグのビルドでもこのキャッシュを再利用できます。テストと配布ZIPの生成・検証は各実行で行います。
+
 バージョンは [Semantic Versioning 2.0.0](https://semver.org/) に準じ、Gitタグは `vMAJOR.MINOR.PATCH` とします。直近のリリースからの変更に応じて、互換性を保つ修正では `PATCH`、機能追加では `MINOR` を上げます。`v0` 系列では互換性を崩す変更も `MINOR` を上げ、`MINOR` を上げるときは `PATCH` を `0` に戻します。メンテナーが明示的に `v1.0.0` への移行を指示するまでは `v0` 系列を維持します。
 
 プルリクエストのWindowsビルドを確認して `main` にマージしてから、配布するバージョンを決めます。マージ後の `main` を取得し、リリース対象のコミットにタグを付けます。タグをpushすると、ビルド成功後に同名のGitHub Releaseが公開され、Rust版ZIPが添付されます。
