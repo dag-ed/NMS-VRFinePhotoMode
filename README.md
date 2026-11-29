@@ -9,7 +9,7 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 
 ## インストール
 
-1. GitHub Actionsの **Build Windows ZIP** から `NMSVR_FinePhotoMode_Windows` をダウンロードし、中の配布ZIPを展開します。
+1. GitHubの **Releases** で目的のバージョンを開き、Assetsの `NMSVR_FinePhotoMode_Windows.zip` をダウンロードして展開します。
 2. ゲームを終了します。Windows用64ビットPython 3.11で、展開先から `py -3.11 setup_photo.py` を実行します。依存関係を専用の仮想環境にセットアップし、Steamのゲームデータから素材を生成します。
 3. セットアップが表示した起動オプションをSteamのゲームプロパティへ貼り付け、SteamVRでゲームを起動します。
 
@@ -24,3 +24,14 @@ py -3.11 build_release.py
 ```
 
 このコマンドで依存関係とOpenVRヘッダーを取得し、DLLのコンパイルとテスト、ZIPの展開検査を行います。出力は `dist/NMSVR_FinePhotoMode_Windows.zip` です。GitHub Actionsも同じコマンドを使います。配布ZIPにはMODのコードとDLLが入り、ゲーム由来の素材は各自のSteamインストールから生成します。
+
+## リリース
+
+配布したいコミットに `v1.2.3` のようなバージョンタグを付け、タグをpushすると、GitHub Actionsがビルド結果のZIPを添付して、同名のGitHub Releaseを公開します。タグは実際に配布するバージョンに置き換えてください。
+
+```powershell
+git tag -a v1.2.3 -m "Release v1.2.3"
+git push origin refs/tags/v1.2.3
+```
+
+`main` へのpush、プルリクエスト、手動実行のZIPは、**Build Windows ZIP** のArtifactsで取得できます。
