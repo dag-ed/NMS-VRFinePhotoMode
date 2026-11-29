@@ -22,6 +22,8 @@ const ALLOW_SLOT: usize = 0x5351a5b;
 pub(crate) const PHOTO_UI: usize = 0x87f9e0 + 0x1ef60;
 const STATE: usize = 0x9a4;
 const MENU_HIDDEN: usize = 0x9bd;
+const SCENE_OPTIONS: usize = 0x988;
+const INTEGER_OPTION_VTABLE: usize = 0x4b58820;
 const PLAYER: usize = 0x72ce80;
 const MODEL: usize = 0x148;
 const UI_STATE_CHANGED: usize = 0x98e3c0;
@@ -89,6 +91,25 @@ impl Game {
 
     pub(crate) fn menu_visible(&self, ui: usize) -> bool {
         byte(ui + MENU_HIDDEN) == Some(0)
+    }
+
+    pub(crate) fn vignette_percent(&self, ui: usize) -> Option<u8> {
+        // The supported build puts VIGNETTE in the fourth row of the Scene
+        // group. Verify the native integer option before using its value.
+        let scene = pointer(ui + SCENE_OPTIONS)?;
+        let count = integer(scene.checked_add(0x24)?)?;
+        if count <= 3 {
+            return None;
+        }
+        let options = pointer(scene.checked_add(0x28)?)?;
+        let option = pointer(options.checked_add(3 * size_of::<usize>())?)?;
+        let record = memory::read::<0x78>(option as *const u8).ok()?;
+        let vtable = usize::from_le_bytes(record[..8].try_into().ok()?);
+        let current = i32::from_le_bytes(record[0x74..0x78].try_into().ok()?);
+        (vtable == self.base + INTEGER_OPTION_VTABLE
+            && &record[8..17] == b"VIGNETTE\0"
+            && (0..=100).contains(&current))
+        .then_some(current as u8)
     }
 
     pub(crate) fn camera(&self) -> Option<(Settings, Option<[f32; 3]>)> {
