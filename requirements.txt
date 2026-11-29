@@ -1,6 +1,0 @@
-nmspy==185034.0
-pymhf==0.2.5
-cyminhook==0.1.6
-Pillow==11.3.0
-psutil==5.9.8
-hgpaktool==1.1.3

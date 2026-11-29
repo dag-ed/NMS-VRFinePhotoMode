@@ -9,6 +9,7 @@ __pycache__/
 *.dll
 *.log
 *.rgba16f
+# Local artifacts left by releases before the Rust migration.
 /research/steam_photo_release.txt
 /research/photo_sdk/.*.cache
 /research/vr_photo/.*.cache
