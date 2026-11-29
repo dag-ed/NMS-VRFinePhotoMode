@@ -24,13 +24,15 @@ jobs:
           python-version: "3.13"
           architecture: x64
           cache: pip
-      - name: Build and verify the ZIP
-        run: python build_release.py
+      - name: Build and verify both Windows ZIPs
+        run: python build_release.py --edition all
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: package
         with:
           name: NMSVR_FinePhotoMode_Windows
-          path: dist/NMSVR_FinePhotoMode_Windows.zip
+          path: |
+            dist/NMSVR_FinePhotoMode_Windows.zip
+            dist/NMSVR_FinePhotoMode_DLL.zip
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -55,6 +57,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          zip=dist/NMSVR_FinePhotoMode_Windows.zip
-          test -s "$zip"
-          gh release create "$RELEASE_TAG" "$zip" --verify-tag --title "$RELEASE_TAG" --generate-notes
+          launcher_zip=dist/NMSVR_FinePhotoMode_Windows.zip
+          dll_zip=dist/NMSVR_FinePhotoMode_DLL.zip
+          test -s "$launcher_zip"
+          test -s "$dll_zip"
+          gh release create "$RELEASE_TAG" "$launcher_zip" "$dll_zip" --verify-tag --title "$RELEASE_TAG" --generate-notes

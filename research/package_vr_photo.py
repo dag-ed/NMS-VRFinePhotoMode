@@ -18,7 +18,10 @@ def main():
     parser.add_argument("--chest-armour", action="store_true", help="Build the local VR chest armour trial")
     parser.add_argument("--water-diagnostic", action="store_true", help="Record water data in the VR shutter readback")
     parser.add_argument("--portable", action="store_true", help="Build a distributable ZIP with local setup")
+    parser.add_argument("--dll-runtime", type=Path, help="Prepared embedded Python for the DLL edition")
     args = parser.parse_args()
+    if args.dll_runtime and not args.portable:
+        parser.error("--dll-runtime requires --portable")
     if args.portable:
         if args.water_diagnostic:
             parser.error("--portable is for the standard photo mode.")
@@ -31,11 +34,12 @@ def main():
     if args.water_diagnostic:
         name += "_water_diagnostic"
     if args.portable:
-        name = "NMSVR_FinePhotoMode_Windows"
+        name = "NMSVR_FinePhotoMode_DLL" if args.dll_runtime else "NMSVR_FinePhotoMode_Windows"
     output = root / "dist" / (name + ".zip")
     output.parent.mkdir(exist_ok=True)
     files = {
         Path("README.md"): research / "README-stock-photo.md",
+        Path("Photo-Settings.md"): research / "Photo-Settings.md",
         Path("LICENSE"): root / "LICENSE",
     }
     for filename in ("OpenVR.txt", "MinHook.txt"):
@@ -67,6 +71,15 @@ def main():
         for filename in ("Install.cmd", "setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
                          "build_combine_comparison.py", "prepare_vr_address_assets.py"):
             files[Path(filename)] = research / filename
+        if args.dll_runtime:
+            files[Path("README.md")] = research / "README-dll-photo.md"
+            files[Path("Install.cmd")] = research / "Install-DLL.cmd"
+            files[Path("dll_bootstrap.py")] = research / "dll_bootstrap.py"
+            files[Path("xinput9_1_0.dll")] = root / "build/xinput9_1_0.dll"
+            for source in args.dll_runtime.rglob("*"):
+                relative = source.relative_to(args.dll_runtime)
+                if source.is_file() and not {"__pycache__", "Scripts", "bin"}.intersection(relative.parts):
+                    files[Path("runtime") / relative] = source
     else:
         for filename in ("portals.png", "gamefont.ttf", "japanesefont.ttf", "koreanfont.ttf"):
             files[Path("vr_photo/assets") / filename] = root / "build/vr-address-assets" / filename
@@ -93,7 +106,8 @@ def main():
         for path, source in files.items():
             if (extracted / path).read_bytes() != source.read_bytes():
                 raise ValueError(f"Extraction mismatch: {path}")
-        subprocess.run([sys.executable, "-I", "-c", """
+        python = extracted / "runtime/python.exe" if args.dll_runtime else sys.executable
+        subprocess.run([python, "-I", "-c", """
 from pathlib import Path
 import sys, ctypes
 root = Path.cwd()
@@ -109,6 +123,16 @@ if (root/'setup_photo.py').is_file():
     import setup_photo
     assert (root/'Install.cmd').is_file()
     assert not assets.exists() and not (launcher.MOD/'assets').exists()
+    if (root/'runtime').is_dir():
+        import os
+        import pymhf.main, nmspy, hgpaktool.cli, dll_bootstrap
+        assert Path(sys.executable).parent == root/'runtime'
+        proxy = ctypes.WinDLL(str(root/'xinput9_1_0.dll'))
+        system = ctypes.WinDLL(str(Path(os.environ['SystemRoot'])/'System32/xinput9_1_0.dll'))
+        assert proxy._handle != system._handle
+        for name in ('XInputGetState', 'XInputSetState', 'XInputGetCapabilities', 'XInputGetDSoundAudioDeviceGuids'):
+            getattr(proxy, name)
+        assert proxy.XInputGetState(99, ctypes.byref(ctypes.create_string_buffer(16))) == system.XInputGetState(99, ctypes.byref(ctypes.create_string_buffer(16)))
 else:
     assert photo_address.ASSETS.resolve() == (launcher.MOD / 'assets').resolve()
     with sized_scene(assets, settings):

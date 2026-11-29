@@ -71,6 +71,7 @@ PROFILES = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, required=True, help="Path to the installed NMS.exe")
+    parser.add_argument("--expected-pid", type=int, help="Require the VR process that started the DLL bootstrap")
     diagnostic = parser.add_mutually_exclusive_group()
     for flag, (_, help_text) in PROFILES.items():
         diagnostic.add_argument(flag, dest="profile", action="store_const", const=flag, help=help_text)
@@ -90,6 +91,8 @@ def main():
                  if (p.info["name"] or "").lower() == "nms.exe"]
     if len(processes) != 1 or Path(processes[0].info["exe"] or "") != game:
         parser.error("Start this copy of No Man's Sky in VR first")
+    if args.expected_pid is not None and processes[0].pid != args.expected_pid:
+        parser.error("The original VR process has exited.")
     if args.profile != "--stock-effects" or digest != BUILD_186923:
         xml = ElementTree.parse(game.parent / "SETTINGS/GCUSERSETTINGSDATA.MXML")
         if [e.get("value") for e in xml.findall("./Property[@name='Multiplayer']")] != ["false"]:

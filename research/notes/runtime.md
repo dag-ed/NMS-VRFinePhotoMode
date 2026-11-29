@@ -43,3 +43,15 @@ SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビル
 CPython 3.13.17 x64では固定依存をWindowsのwheelだけで導入でき、既存テスト28件と配布ZIPビルドが通った。ZIPを展開した検証先で実ゲームの素材から描画資産を生成し、セットアップと起動オプションの出力を確認した。別途、テスト用プロセスで `pyrun-injected` による3.13の起動とpyMHF・NMS.pyのインポートを確認した。3.13でのVRゲーム内撮影は未検証。
 
 3.14.10 x64では、pyMHF 0.2.5が `pymem[speed]` 経由で要求する `regex==2024.9.11` にCPython 3.14用wheelがなく、同じ方法で依存を導入できなかった。対応版を再検討するときは依存のメタデータに加え、ネイティブ拡張のwheel、ZIPからのセットアップ、VRゲーム内でのロードと撮影を確認する。 [pyMHF](https://pypi.org/project/pymhf/0.2.5/) · [PyMem](https://pypi.org/project/Pymem/1.14.0/) · [regexの配布ファイル](https://pypi.org/project/regex/2024.9.11/#files)
+
+## Steamの通常起動を使うDLL版
+
+インストール済みのWindows Steam版 `NMS.exe` のSHA-256が内部ビルド186923の値と一致することを確認し、PEの通常インポートに `XINPUT9_1_0.dll` と `WINMM.dll` があることを確認した。NMS.rs 4.xはゲームと同じフォルダーにDLLを置いて通常起動時に読み込ませる。同名DLLを使う他のMODとの併用には、既存のASIローダー向けの配布形態も設けている。 [対応ビルドのハッシュ](../vr_photo/stock_builds.py) · [NMS.rsの起動設計](https://github.com/skythebro/NMS.rs/blob/main/docs/how-it-works.md)
+
+撮影MODでは、Windows x64向けの組み込み用CPythonと固定依存をZIPに同梱し、ゲームが読み込むDLLから既存の撮影処理を初期化する案がある。Pythonの事前導入とSteamの起動オプションを省きつつ、撮影処理を再利用できる。初期化や補助プロセスの起動は `DllMain` の外で行う。Pythonランタイム自体を省く場合は、描画・保存フックやグリフの合成、素材生成の移植が必要になる。 [Windowsの組み込み用Python](https://docs.python.org/3.13/using/windows.html#the-embeddable-package) · [DLLの初期化に関するMicrosoftの指針](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+
+現行ランチャーはVR判定、素材の照合・公開、保存寸法の決定を `NMS.exe` 起動前に行い、その後に撮影フックを読み込む。DLL試作版は、同梱のPythonで最初に実ゲームの素材からその時点の解像度の撮影用パイプラインと基地プレビュー用パイプラインを生成し、`GAMEDATA/MODS/NMSVR_FinePhotoMode_DLL` に配置する。解像度を変更したときは、ゲームを終了してセットアップを再実行する。撮影処理は生成時の寸法を使う。プロキシDLLはXInput呼び出しをシステムDLLに転送し、VR起動時にだけ同梱Pythonで既存の `--stock-effects` を起動する。配布ZIPを展開するだけで使うための初回生成・公開の自動化は未実装。 [現行の起動順序](../start_steam_photo.py) · [試作DLL](../../native/photo_proxy.cpp) · [素材生成](../setup_photo.py)
+
+2026年11月29日の仮想HMD検証では、WindowsのPATHにシステムのディレクトリだけを置き、旧フォトMODのSteam起動オプションを一時退避した状態でSteamからVRを起動した。DLLが同梱CPython 3.13.17を起動し、pyMHFが撮影MODと8個のフックを読み込んだ。隔離したクリエイティブセーブでゲーム内シャッターを2回使い、非VR設定に従った2560×1440のJPEGが2枚保存された。仮想TouchのYを約0.85秒長押しした初回の写真にはゲームのログメニューが写った。約0.60秒で入り直した写真にはログメニューが写らず、雲・地形とグリフ・銀河名を確認できた。退出後の時間停止解除と通常セーブ・起動設定の復元も確認した。メニューの写り込みが従来版でも再現するか、物理HMDでの撮影と非VR側での影響は未確認。 [仮想HMDでの検証手順](virtual-hmd.md)
+
+リリース用の両ZIPで展開と主要モジュールのロードを確認した。DLL版は別フォルダーに展開し、同梱ランタイムだけで初回導入、撮影用パイプラインの2560×1440から1920×1080への再生成、寸法マーカー不一致からの復旧、同名の別DLLを保護する動作を確認した。 [DLL版の導入手順](../README-dll-photo.md) · [リリースビルド](../../CONTRIBUTING.md)

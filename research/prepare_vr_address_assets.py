@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from PIL import Image
@@ -10,17 +11,19 @@ from PIL import Image
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("banks", type=Path)
-    parser.add_argument("hgpaktool", type=Path)
+    parser.add_argument("hgpaktool", nargs="?", type=Path)
     parser.add_argument("--output", type=Path,
                         default=Path(__file__).resolve().parents[1] / "build/vr-address-assets")
     args = parser.parse_args()
-    banks, tool = args.banks.resolve(), args.hgpaktool.resolve()
+    banks = args.banks.resolve()
+    tool = ([args.hgpaktool.resolve()] if args.hgpaktool else
+            [sys.executable, "-c", "from hgpaktool.cli import run; run()"])
     output = args.output.resolve()
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         source = Path(tmp)
         def extract(bank, name):
-            subprocess.run([tool, "-q", "-U", "-f", name, "-O", source, banks / bank],
+            subprocess.run([*tool, "-q", "-U", "-f", name, "-O", source, banks / bank],
                            cwd=source, check=True)
         icons = "textures/ui/frontend/icons/update3"
         extract("NMSARC.TexUI.pak", icons + "/portalsymbol.*.dds")

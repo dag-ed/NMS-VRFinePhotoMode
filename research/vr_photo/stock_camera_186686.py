@@ -35,8 +35,12 @@ class StockCamera186686(pause_trial.PhotoPauseTrial):
     def __init__(self):
         super().__init__()
         self.native_pause_attempted = False
-        self.settings = Settings(Path(__file__).with_name("photo_settings.json"), _internal.BINARY_PATH,
-                                 launch_resolution=os.environ.get(LAUNCH_RESOLUTION))
+        here = Path(__file__).resolve().parent
+        prepared = here.parent / "dll-photo-size.txt"
+        resolution = os.environ.get(LAUNCH_RESOLUTION)
+        if resolution is None and prepared.is_file():
+            resolution = prepared.read_text(encoding="ascii").strip()
+        self.settings = Settings(here / "photo_settings.json", _internal.BINARY_PATH, launch_resolution=resolution)
         log.info("Stock VR photo ready (186686): %dx%d (%s), vertical FOV %.2f",
                  self.settings.width, self.settings.height, self.settings.resolution_source, self.settings.fov)
 

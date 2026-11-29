@@ -4,7 +4,6 @@ import subprocess
 import sys
 import sysconfig
 from tempfile import NamedTemporaryFile
-import venv
 
 
 PYTHON_VERSION = (3, 13)
@@ -43,6 +42,8 @@ def ensure_environment(root):
     environment = root / f".venv-{PYTHON_SERIES}"
     python = environment / "Scripts/python.exe"
     if not python.is_file():
+        import venv
+
         print("Creating the photo mod's Python environment", flush=True)
         venv.EnvBuilder(with_pip=True).create(environment)
     print("Checking the pinned dependencies", flush=True)
