@@ -6,6 +6,7 @@ mod hooks;
 mod memory;
 mod openvr_frame;
 mod openvr_input;
+mod optics;
 mod pause;
 mod photo_capture;
 mod photo_lens;

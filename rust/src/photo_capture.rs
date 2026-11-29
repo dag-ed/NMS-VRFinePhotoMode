@@ -15,7 +15,9 @@ use crate::{
     caller::with_caller,
     capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
     hooks::{self, Hook},
-    memory, photo_lens,
+    memory,
+    optics::DOF_VARIABLE,
+    photo_lens,
     photo_ui::{self, PHOTO_UI},
     render::{self, PHOTO_STAGE, PhotoStage, Scene, Stage},
     settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size},
@@ -114,6 +116,7 @@ struct Trace {
     texture: usize,
     source: u32,
     stage: Stage,
+    focus: i32,
     ticket: DispatchTicket,
 }
 
@@ -482,6 +485,7 @@ impl Capture {
             source: view.pipeline,
             texture: unsafe { (self.engine.resolve)(view.target, 0) },
             stage,
+            focus: photo_lens::focus().selector(),
             ticket: DispatchTicket::new(now),
         });
         self.refresh_dispatch_work(&state, now);
@@ -645,6 +649,11 @@ impl Capture {
             && matches_target(trace.scene + PHOTO_UI + 0x70, trace.target, trace.source)
         {
             let (source, stage) = (trace.source, trace.stage);
+            if source != stage.pipeline
+                && let Some(index) = engine.variable_index(stage.pipeline, DOF_VARIABLE)
+            {
+                engine.set_variable(stage.pipeline, index, trace.focus);
+            }
             state.executing = state.stage.activate(&mut engine, source, stage).is_ok();
         }
         self.refresh_dispatch_work(&state, now);

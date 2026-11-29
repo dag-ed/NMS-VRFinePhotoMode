@@ -5,7 +5,11 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use crate::{memory, settings::PHOTO_FOV_RANGE};
+use crate::{
+    memory,
+    optics::{FOCUS_DISTANCES, FOCUS_WIDTHS, Focus},
+    settings::PHOTO_FOV_RANGE,
+};
 
 const GROUPS: usize = 0x980;
 const ALLOCATE: usize = 0x2c928d0;
@@ -22,6 +26,9 @@ static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
 static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];
 const FOV: usize = 0;
 const ROLL: usize = 1;
+const DOF: usize = 2;
+const FOCUS_DISTANCE: usize = 3;
+const FOCUS_WIDTH: usize = 4;
 
 pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
 
@@ -30,20 +37,50 @@ struct OptionSpec {
     range: std::ops::RangeInclusive<f32>,
     step: f32,
     format: i32,
+    choices: &'static [f32],
+    default: f32,
 }
 
-const OPTIONS: [OptionSpec; 2] = [
+const OPTIONS: [OptionSpec; 5] = [
     OptionSpec {
         key: b"FIELD_OF_VIEW\0",
         range: PHOTO_FOV_RANGE,
         step: 1.0,
         format: 4,
+        choices: &[],
+        default: 60.0,
     },
     OptionSpec {
         key: b"CTRL_BTN_PHOTO_CAMERAROLLRIGHT\0",
         range: ROLL_RANGE,
         step: 1.0,
         format: 4,
+        choices: &[],
+        default: 0.0,
+    },
+    OptionSpec {
+        key: b"DEPTH_OF_FIELD\0",
+        range: 0.0..=3.0,
+        step: 1.0,
+        format: 5,
+        choices: &[],
+        default: 0.0,
+    },
+    OptionSpec {
+        key: b"DEPTH_OF_FIELD_DISTANCE\0",
+        range: FOCUS_DISTANCES[0]..=FOCUS_DISTANCES[FOCUS_DISTANCES.len() - 1],
+        step: 0.25,
+        format: 2,
+        choices: &FOCUS_DISTANCES,
+        default: 8.0,
+    },
+    OptionSpec {
+        key: b"FOCAL_PLANE_DEPTH\0",
+        range: FOCUS_WIDTHS[0]..=FOCUS_WIDTHS[FOCUS_WIDTHS.len() - 1],
+        step: 0.25,
+        format: 2,
+        choices: &FOCUS_WIDTHS,
+        default: 4.0,
     },
 ];
 
@@ -121,6 +158,10 @@ extern "system" fn destroy_callback(_: usize, _: u8) {}
 extern "system" fn get(object: usize) -> f32 {
     // The native option passes a live copy of the two-word callback object.
     let index = unsafe { (object as *const usize).add(1).read() };
+    value(index)
+}
+
+fn value(index: usize) -> f32 {
     VALUES
         .get(index)
         .map_or(0.0, |value| f32::from_bits(value.load(Ordering::Relaxed)))
@@ -129,13 +170,33 @@ extern "system" fn get(object: usize) -> f32 {
 unsafe extern "system" fn set(object: usize, value: *const f32) {
     // The native slider passes a pointer to its current float.
     let index = unsafe { (object as *const usize).add(1).read() };
-    let value = unsafe { value.read() };
-    if OPTIONS
+    let request = unsafe { value.read() };
+    let Some(spec) = OPTIONS
         .get(index)
-        .is_some_and(|option| option.range.contains(&value))
-    {
-        VALUES[index].store(value.to_bits(), Ordering::Relaxed);
-    }
+        .filter(|option| option.range.contains(&request))
+    else {
+        return;
+    };
+    let current = self::value(index);
+    let next = if spec.choices.is_empty() {
+        request
+    } else if request > current {
+        spec.choices
+            .iter()
+            .copied()
+            .find(|choice| *choice > current)
+            .unwrap_or(current)
+    } else if request < current {
+        spec.choices
+            .iter()
+            .rev()
+            .copied()
+            .find(|choice| *choice < current)
+            .unwrap_or(current)
+    } else {
+        current
+    };
+    VALUES[index].store(next.to_bits(), Ordering::Relaxed);
 }
 
 pub(crate) fn fov() -> f32 {
@@ -148,8 +209,21 @@ pub(crate) fn roll() -> f32 {
 
 pub(crate) fn reset() {
     VALUES[FOV].store(DEFAULT.load(Ordering::Relaxed), Ordering::Relaxed);
-    for value in &VALUES[FOV + 1..] {
-        value.store(0, Ordering::Relaxed);
+    for (value, spec) in VALUES[FOV + 1..].iter().zip(&OPTIONS[FOV + 1..]) {
+        value.store(spec.default.to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn focus() -> Focus {
+    let distance = value(FOCUS_DISTANCE);
+    let width = value(FOCUS_WIDTH);
+    Focus {
+        mode: value(DOF) as usize,
+        distance: FOCUS_DISTANCES
+            .iter()
+            .position(|v| *v == distance)
+            .unwrap_or(0),
+        width: FOCUS_WIDTHS.iter().position(|v| *v == width).unwrap_or(0),
     }
 }
 

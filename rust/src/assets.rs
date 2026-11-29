@@ -12,6 +12,9 @@ use std::{
 use crate::settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size};
 
 pub(crate) const STOCK_PIPELINE: &str = "PIPELINES/PIPELINEDEFERREDVR.BIN";
+pub(crate) const PHOTO_TEMPLATE: &str = "PIPELINES/NMSVR_PHOTO_TEMPLATE.BIN";
+const DESKTOP_PIPELINE: &str = "PIPELINES/PIPELINEDEFERRED.BIN";
+const DESKTOP_HASH: &str = "b8823278e6e0387da777aa173c78680ab1a277c75c2be81ab7ebfffff517c015";
 const STOCK_UI: &str = "SHADERS/UI.SHADER.BIN";
 const SHADER_DIR: &str = "SHADERS/CODE/BIN/PC";
 const STOCK: [(&str, &str); 5] = [
@@ -54,7 +57,7 @@ pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
     let mut pipelines = archive::Archive::open(&banks.join("NMSARC.pipelines.pak"))?;
     let mut shaders = archive::Archive::open(&banks.join("NMSARC.Shaders.pak"))?;
     let mut assets = build_renderer(size, |path| {
-        let bank = if path == STOCK_PIPELINE {
+        let bank = if matches!(path, STOCK_PIPELINE | DESKTOP_PIPELINE) {
             &mut pipelines
         } else {
             &mut shaders
@@ -99,7 +102,13 @@ fn build_renderer(
         match path {
             STOCK_PIPELINE => {
                 let stock = pipeline::stock_photo(&bytes)?;
-                add(PHOTO_RESOURCE, sized_photo(&stock, size)?);
+                let desktop = read(DESKTOP_PIPELINE)?;
+                if format!("{:x}", Sha256::digest(&desktop)) != DESKTOP_HASH {
+                    return Err(invalid("Unexpected desktop photo pipeline"));
+                }
+                let template = pipeline::optical_template(&stock, &desktop)?;
+                add(PHOTO_RESOURCE, sized_photo(&template, size)?);
+                add(PHOTO_TEMPLATE, template);
                 add(
                     BASE_THUMBNAIL_RESOURCE,
                     pipeline::sized(&stock, Size::BASE_THUMBNAIL, true)?,

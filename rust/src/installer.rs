@@ -17,7 +17,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    assets::{STOCK_PIPELINE, game_assets, sized_photo},
+    assets::{PHOTO_TEMPLATE, STOCK_PIPELINE, game_assets, sized_photo},
     pause,
     settings::{PHOTO_RESOURCE, Settings, Size},
 };
@@ -98,8 +98,14 @@ pub(crate) fn prepare_resolution(executable: &Path) -> io::Result<()> {
             "Photo setup files do not match their installation receipt",
         ));
     }
-    let stock = fs::read(renderer.join(STOCK_PIPELINE))?;
-    let photo = sized_photo(&stock, desired)?;
+    let template = match fs::read(renderer.join(PHOTO_TEMPLATE)) {
+        Ok(template) => template,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::read(renderer.join(STOCK_PIPELINE))?
+        }
+        Err(error) => return Err(error),
+    };
+    let photo = sized_photo(&template, desired)?;
     receipt
         .renderer
         .insert(PHOTO_RESOURCE.into(), sha256(&photo));
@@ -462,10 +468,12 @@ mod tests {
             .join(PACKAGE);
         let stock = fs::read(source.join(STOCK_PIPELINE))?;
         fs::write(renderer.join(STOCK_PIPELINE), &stock)?;
+        let template = fs::read(source.join(PHOTO_TEMPLATE))?;
+        fs::write(renderer.join(PHOTO_TEMPLATE), &template)?;
         let original = Size::new(2560, 1440)?;
         let desired = Size::new(1920, 1080)?;
         let photo = renderer.join(PHOTO_RESOURCE);
-        fs::write(&photo, sized_photo(&stock, original)?)?;
+        fs::write(&photo, sized_photo(&template, original)?)?;
         let proxy = b"unchanged proxy fixture";
         fs::write(binaries.join(PROXY), proxy)?;
         let old_receipt = Receipt {
@@ -484,8 +492,9 @@ mod tests {
 
         prepare_resolution(&executable)?;
         assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, desired);
-        assert_eq!(fs::read(&photo)?, sized_photo(&stock, desired)?);
+        assert_eq!(fs::read(&photo)?, sized_photo(&template, desired)?);
         assert_eq!(fs::read(renderer.join(STOCK_PIPELINE))?, stock);
+        assert_eq!(fs::read(renderer.join(PHOTO_TEMPLATE))?, template);
         assert_eq!(fs::read(binaries.join(PROXY))?, proxy);
         let updated: Receipt =
             serde_json::from_slice(&fs::read(&receipt)?).map_err(io::Error::other)?;
