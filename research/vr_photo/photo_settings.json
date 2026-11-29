@@ -1,0 +1,10 @@
+{
+  "width": 2560,
+  "height": 1440,
+  "vertical_fov": 60,
+  "show_frame": true,
+  "include_glyphs": true,
+  "lock_first_shot": false,
+  "local_offset": [0, 0, 0],
+  "output": "~/Pictures/NMS VR Photo"
+}

@@ -1,0 +1,105 @@
+"""Package the current Steam Frame runtime and verify a clean extraction."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from start_steam_photo import STOCK_EFFECTS, trial_assets
+
+
+def main():
+    research = Path(__file__).resolve().parent
+    root = research.parent
+    name = "NMSVR_Photo_186923_base_photo"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chest-armour", action="store_true", help="Build the local VR chest armour trial")
+    parser.add_argument("--water-diagnostic", action="store_true", help="Record water data in the VR shutter readback")
+    args = parser.parse_args()
+    if args.water_diagnostic and not args.chest_armour:
+        parser.error("--water-diagnostic requires --chest-armour")
+    if args.chest_armour:
+        name += "_chest_armour"
+    name += "_multiplayer_photo_effects"
+    if args.water_diagnostic:
+        name += "_water_diagnostic"
+    output = root / "dist" / (name + ".zip")
+    output.parent.mkdir(exist_ok=True)
+    files = {Path("README.md"): research / "README-stock-photo.md"}
+    for filename in ("start_steam_photo.py", "build_sized_photo_pipeline.py"):
+        files[Path(filename)] = research / filename
+    modules = (
+        "launch.py", "vr_shutter.py", "photo_core.py", "photo_scene.py", "photo_settings.json",
+        "photo_state_probe.py", "pause_trial.py", "stock_builds.py", "stock_pause_186686.py",
+        "stock_camera_186686.py", "stock_effects_186686.py", "photo_address.py", "photo_body.py",
+        "photo_frame.py", "photo_frame.dll", "photo_button.dll",
+    )
+    for filename in modules:
+        path = Path("vr_photo") / filename
+        files[path] = research / path
+    if args.chest_armour:
+        profile = Path("vr_photo/stock_effects_186686.py")
+        files[profile.with_name("stock_effects_base.py")] = files[profile]
+        files[profile] = research / "vr_chest_profile.py"
+        files[profile.with_name("vr_chest_armour.dll")] = root / "build/vr-chest/vr_chest_armour.dll"
+        files[Path("VR-chest-armour.md")] = research / "VR-chest-armour.md"
+    if args.water_diagnostic:
+        module = Path("vr_photo/photo_water_diagnostic.py")
+        files[module] = research / module
+        files[Path("WATER-DIAGNOSTIC.md")] = research / "README-water-diagnostic.md"
+    for filename in ("portals.png", "gamefont.ttf", "japanesefont.ttf", "koreanfont.ttf"):
+        files[Path("vr_photo/assets") / filename] = root / "build/vr-address-assets" / filename
+    for path, digest in trial_assets(STOCK_EFFECTS).items():
+        source = root / "build/stock-effects-mod-186686" / path
+        if sha256(source.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Drawing asset differs from the launch profile: {source}")
+        files[Path(STOCK_EFFECTS + ".completed") / path] = source
+
+    with TemporaryDirectory(dir=output.parent) as directory:
+        if args.water_diagnostic:
+            marker = Path(directory) / "water_diagnostic.enabled"
+            marker.touch()
+            files[Path(marker.name)] = marker
+        staged = Path(directory) / output.name
+        with ZipFile(staged, "w", compression=ZIP_DEFLATED) as archive:
+            for path, source in files.items():
+                archive.write(source, name + "/" + path.as_posix())
+        with ZipFile(staged) as archive:
+            if archive.testzip() or len(archive.namelist()) != len(files):
+                raise ValueError("Incomplete archive")
+            archive.extractall(Path(directory) / "extracted")
+        extracted = Path(directory) / "extracted" / name
+        for path, source in files.items():
+            if (extracted / path).read_bytes() != source.read_bytes():
+                raise ValueError(f"Extraction mismatch: {path}")
+        subprocess.run([sys.executable, "-I", "-c", """
+from pathlib import Path
+import sys, ctypes
+root = Path.cwd()
+sys.path[:0] = [str(root), str(root/'vr_photo')]
+import start_steam_photo as launcher
+import stock_effects_186686, photo_address
+from photo_frame import PhotoFrame
+from photo_core import Settings
+from build_sized_photo_pipeline import sized_scene
+settings = Settings(launcher.MOD / 'photo_settings.json')
+assets = root / (launcher.STOCK_EFFECTS + '.completed')
+with sized_scene(assets, settings):
+    scene, = (assets/'PIPELINES').glob('NMSVR_PHOTO_*X*.BIN')
+    expected_water = (root/'water_diagnostic.enabled').is_file()
+    assert (b'PHOTO_WATER_DIAGNOSTIC' in scene.read_bytes()) == expected_water
+assert photo_address.ASSETS.resolve() == (launcher.MOD / 'assets').resolve()
+for label in ('Euclid', 'ユークリッド銀河', '은하'):
+    assert photo_address.address_mask(2560, 1440, '0123456789AB', label)
+PhotoFrame()
+button = ctypes.CDLL(str(launcher.MOD / 'photo_button.dll'))
+assert button.install_photo_button() == 0 and button.take_photo_button() == 0
+"""], cwd=extracted, check=True)
+        staged.replace(output)
+    print(f"{output} ({len(files)} files verified)")
+
+
+if __name__ == "__main__":
+    main()

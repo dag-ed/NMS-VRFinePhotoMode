@@ -1,0 +1,13 @@
+/build/
+/dist/
+/installed/
+/.venv/
+/PLAN.md
+__pycache__/
+*.dll
+*.log
+*.rgba16f
+/research/steam_photo_release.txt
+/research/photo_sdk/.*.cache
+/research/vr_photo/.*.cache
+/research/vr_photo/logs/
