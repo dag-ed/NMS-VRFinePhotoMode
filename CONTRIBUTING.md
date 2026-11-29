@@ -4,6 +4,8 @@
 
 個別の変更範囲と完了条件は依頼やIssueに記録します。複数の変更にわたって維持する挙動は [VRフォトモード仕様](docs/spec/vr-photo.md) を更新し、利用者の操作や設定に影響する差分は [利用者向けREADME](README.md) や [配布ZIPの導入案内](research/README-stock-photo.md) に反映します。
 
+既存の実装、描画経路、調査結果、再検証の手順は [技術資料](research/notes/index.md) から参照できます。
+
 ## ソースからのビルド
 
 64ビットPython 3.11と、Visual Studio 2022の「C++によるデスクトップ開発」ワークロードを用意します。
