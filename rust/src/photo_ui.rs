@@ -44,6 +44,7 @@ pub(crate) struct Game {
 
 struct Session {
     settings: Settings,
+    active: bool,
     origin: Option<[f32; 3]>,
     frame_visible: bool,
     shortcut_status: i32,
@@ -176,8 +177,10 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
         return;
     };
     if active {
+        if !session.active {
+            let _ = session.settings.reload_photo_defaults(&game.config);
+        }
         if session.origin.is_none() {
-            let _ = session.settings.reload_options(&game.config);
             let mut origin = [0.0; 3];
             if matches!(unsafe { openvr_frame::photo_eye(&mut origin) }, 0 | 1) {
                 session.origin = Some(origin);
@@ -188,6 +191,7 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
         session.hide_frame();
         session.origin = None;
     }
+    session.active = active;
     drop(session);
     if next == 2 {
         photo_capture::prepare(false);
@@ -262,6 +266,7 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
         config,
         session: Mutex::new(Session {
             settings,
+            active: false,
             origin: None,
             frame_visible: false,
             shortcut_status: 0,
@@ -317,10 +322,13 @@ mod tests {
             unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES) };
         assert!(!image.is_null(), "{}", io::Error::last_os_error());
         let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/photo_settings.json");
-        unsafe { install(image as usize, &executable, config) }.unwrap();
+        unsafe { install(image as usize, &executable, config.clone()) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_SELECT.load(Ordering::Acquire), 0);
+        let (settings, _) = game().unwrap().camera().unwrap();
+        unsafe { crate::settings_ui::install(image as usize, config, executable, settings) }
+            .unwrap();
     }
 
     #[test]

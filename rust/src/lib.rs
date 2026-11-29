@@ -9,6 +9,7 @@ mod openvr_input;
 mod pause;
 mod photo_capture;
 mod photo_ui;
+mod settings_ui;
 mod xinput;
 
 pub mod address;
@@ -91,12 +92,17 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
                             "The photo setup must finish before loading",
                         ));
                     }
-                    unsafe { photo_ui::install(image as usize, &executable, file) }
+                    unsafe { photo_ui::install(image as usize, &executable, file.clone()) }
                 });
                 let runtime = controls.and_then(|()| {
                     let (settings, _) = photo_ui::game()
                         .and_then(|game| game.camera())
                         .ok_or_else(|| io::Error::other("Photo settings unavailable"))?;
+                    if let Err(error) = unsafe {
+                        settings_ui::install(image as usize, file, executable.clone(), settings)
+                    } {
+                        debug_error("VR photo settings menu unavailable", &error);
+                    }
                     let data = binaries
                         .parent()
                         .ok_or_else(|| io::Error::other("Missing game directory"))?;
