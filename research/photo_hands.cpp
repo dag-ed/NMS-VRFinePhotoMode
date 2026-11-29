@@ -6,6 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#ifdef NMS_PHOTO_VIRTUAL_DISPLAY
+#include <chrono>
+#include <thread>
+#endif
 
 using namespace vr;
 struct State {
@@ -27,7 +31,13 @@ DriverPose_t pose_from(const State& s) {
     return p;
 }
 
-class Head final : public ITrackedDeviceServerDriver, public IVRDisplayComponent {
+constexpr float refresh_hz = 90.f;
+
+class Head final : public ITrackedDeviceServerDriver, public IVRDisplayComponent
+#ifdef NMS_PHOTO_VIRTUAL_DISPLAY
+                 , public IVRVirtualDisplay
+#endif
+{
 public:
     State s{};
     TrackedDeviceIndex_t id = k_unTrackedDeviceIndexInvalid;
@@ -39,10 +49,13 @@ public:
         VRProperties()->SetStringProperty(c, Prop_RenderModelName_String, "generic_hmd");
         VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, 271485);
         VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, .064f);
-        VRProperties()->SetFloatProperty(c, Prop_DisplayFrequency_Float, 90);
+        VRProperties()->SetFloatProperty(c, Prop_DisplayFrequency_Float, refresh_hz);
         VRProperties()->SetFloatProperty(c, Prop_SecondsFromVsyncToPhotons_Float, .011f);
-        VRProperties()->SetBoolProperty(c, Prop_IsOnDesktop_Bool, true);
+        VRProperties()->SetBoolProperty(c, Prop_IsOnDesktop_Bool, IsDisplayOnDesktop());
         VRProperties()->SetBoolProperty(c, Prop_HasDisplayComponent_Bool, true);
+#ifdef NMS_PHOTO_VIRTUAL_DISPLAY
+        VRProperties()->SetBoolProperty(c, Prop_HasVirtualDisplayComponent_Bool, true);
+#endif
         VRProperties()->SetBoolProperty(c, Prop_ContainsProximitySensor_Bool, true);
         VRDriverInput()->CreateBooleanComponent(c, "/proximity", &proximity);
         VRDriverInput()->UpdateBooleanComponent(proximity, true, 0);
@@ -51,11 +64,37 @@ public:
     void Deactivate() override { id=k_unTrackedDeviceIndexInvalid; }
     void EnterStandby() override {}
     void* GetComponent(const char* name) override {
+#ifdef NMS_PHOTO_VIRTUAL_DISPLAY
+        if (!strcmp(name, IVRVirtualDisplay_Version)) return static_cast<IVRVirtualDisplay*>(this);
+#endif
         return !strcmp(name, IVRDisplayComponent_Version) ? static_cast<IVRDisplayComponent*>(this) : nullptr;
     }
     void DebugRequest(const char*, char* out, uint32_t n) override { if (n) *out=0; }
     DriverPose_t GetPose() override { return pose_from(s); }
+#ifdef NMS_PHOTO_VIRTUAL_DISPLAY
+    // SteamVR still presents to this fixture. Supply a stable frame clock
+    // without requiring a display or exporting the compositor's backbuffer.
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point epoch = Clock::now();
+    double seconds() const {
+        return std::chrono::duration<double>(Clock::now() - epoch).count();
+    }
+    void Present(const PresentInfo_t*, uint32_t) override {}
+    void WaitForPresent() override {
+        const double next = (std::floor(seconds() * refresh_hz) + 1.0) / refresh_hz;
+        std::this_thread::sleep_until(epoch + std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(next)));
+    }
+    bool GetTimeSinceLastVsync(float* seconds_since, uint64_t* frame) override {
+        const double now = seconds();
+        *frame = static_cast<uint64_t>(now * refresh_hz);
+        *seconds_since = static_cast<float>(now - *frame / static_cast<double>(refresh_hz));
+        return true;
+    }
+    bool IsDisplayOnDesktop() override { return false; }
+#else
     bool IsDisplayOnDesktop() override { return true; }
+#endif
     bool IsDisplayRealDisplay() override { return false; }
     void GetWindowBounds(int32_t* x,int32_t* y,uint32_t* w,uint32_t* h) override {
         *x=*y=0; *w=1512; *h=840;

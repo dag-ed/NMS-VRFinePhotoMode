@@ -9,8 +9,17 @@ Windows Steam版で行った実機検証、仮想HMDによる比較、ゲーム�
 | 黒い欠け、周辺減光、右半分の黒化、黒帯、粗さ、大気、雲、水面、後処理 | [描画の解析結果](rendering.md) |
 | 時間停止、マルチプレイ、長押し、撮影枠、グリフ、銀河名、身体と装備 | [操作と表示の内部処理](controls.md) |
 | 実機・仮想HMD・オフラインの使い分け、セーブ保護、再現手順、残件 | [検証手順と確認範囲](verification.md) |
+| Steam Frame・Questで辿る操作、症状別の実機試験 | [実機での検証](hardware-verification.md) |
+| 仮想HMDのビルド、隔離設定、仮想ボタンとシャッター操作 | [仮想HMDでの検証](virtual-hmd.md) |
 | 7.14の初期調査、カメラノード、専用カメラ試作、描画リソースの寿命 | [初期調査と設計の経緯](history.md) |
 
 仕様を調べるときは [VRフォトモード仕様](../../docs/spec/vr-photo.md)、インストールと操作は [利用者向けREADME](../../README.md)、ビルドと公開の手順は [CONTRIBUTING.md](../../CONTRIBUTING.md) を参照する。各ページのコードへのリンクは後から同じ条件を調べるための入口。過去の実測値には方法と条件を添え、コード上の挙動、実機での結果、未確定の点が伝わるように書く。
 
 本文に現れる `build/`、`installed/`、旧 `PLAN.md` は作業環境内の測定資料の位置を示す。原写真、ゲーム資産、メモリダンプ、セーブ、個別の地点情報は作業環境で管理し、再検証に使う数値と手法はこの資料に残す。
+
+## Codexでの再利用
+
+- 実機での操作と撮影確認は [nms-vr-hardware-validation](../skills/nms-vr-hardware-validation/SKILL.md)。
+- 隔離したSteamVRと仮想入力を使う比較は [nms-vr-virtual-hmd-validation](../skills/nms-vr-virtual-hmd-validation/SKILL.md)。
+
+スキルの原本は `research/skills/` にあり、Codexのスキルディレクトリへフォルダー単位で置いて使う。スキルを使う際は、このMODのリポジトリで作業する。

@@ -1,11 +1,16 @@
 """Set a pose or pulse a button on the private SteamVR photo test controllers."""
 import argparse
+import os
 from pathlib import Path
 import time
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    legacy = Path(__file__).resolve().parents[1] / "build/vr-null-714/hands.txt"
+    parser.add_argument("--state-file", type=Path,
+                        default=Path(os.environ.get("NMS_PHOTO_TEST_HANDS") or legacy),
+                        help="State file for this isolated SteamVR session")
     parser.add_argument("side", choices=["left", "right", "head"])
     parser.add_argument("--position", nargs=3, type=float)
     parser.add_argument("--angles", nargs=3, type=float, metavar=("YAW", "PITCH", "ROLL"))
@@ -13,7 +18,7 @@ def main():
     parser.add_argument("--joystick", nargs=2, type=float)
     parser.add_argument("--seconds", type=float, default=0.45)
     args = parser.parse_args()
-    path = Path(__file__).resolve().parents[1] / "build/vr-null-714/hands.txt"
+    path = args.state_file
     hands = [line.split() for line in path.read_text().splitlines()]
     if len(hands) == 2:
         hands.append(["0"]*6)
