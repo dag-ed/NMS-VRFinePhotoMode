@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$SteamVrRoot,
     [Parameter(Mandatory)][string]$OpenVrInclude,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$StockGameRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,22 @@ if (!(Test-Path -LiteralPath $startup -PathType Leaf)) {
 }
 if (!(Test-Path -LiteralPath $header -PathType Leaf)) {
     throw "OpenVR driver header was not found: $header"
+}
+$gameExe = $null
+if ($StockGameRoot) {
+    $stock = (Resolve-Path -LiteralPath $StockGameRoot).Path
+    foreach ($relativePath in 'Binaries/NMS.exe', 'GAMEDATA/PCBANKS/BankSignatures.bin', 'GAMEDATA/INPUT/ACTIONS.JSON', 'GAMEDATA/INPUT/TOUCH.JSON') {
+        $file = Get-Item -LiteralPath (Join-Path $stock $relativePath) -ErrorAction SilentlyContinue
+        if (!$file -or $file.PSIsContainer -or $file.Length -eq 0) {
+            throw "Missing stock game file: $relativePath. Copy PCBANKS in full, including non-PAK files."
+        }
+    }
+    $mods = Join-Path $stock 'GAMEDATA/MODS'
+    if ((Test-Path -LiteralPath (Join-Path $stock 'Binaries/xinput9_1_0.dll')) -or
+        ((Test-Path -LiteralPath $mods) -and (Get-ChildItem -LiteralPath $mods -Force | Select-Object -First 1))) {
+        throw 'The stock test copy contains a proxy DLL or MOD assets.'
+    }
+    $gameExe = Join-Path $stock 'Binaries/NMS.exe'
 }
 $compiler = Get-Command cl.exe -CommandType Application
 if (!$OutputDirectory) {
@@ -74,6 +91,7 @@ $paths = @{
 
 [PSCustomObject]@{
     Startup = $startup
+    GameExe = $gameExe
     Registry = $registry
     HandState = $handState
     Logs = $logs

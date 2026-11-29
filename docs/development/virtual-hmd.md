@@ -22,30 +22,44 @@ Windowsでゲーム本体とSteamVRを起動し、仮想のHMDと左右Touchを�
 
 検証用の `openvrpaths.vrpath` は SteamVRのプログラムを参照し、設定、ログ、外部ドライバーのルートには新しい作業用フォルダーを使う。ドライバー名は `photohands`。`NMSPhotoHmd`、`NMSPhotoLeft`、`NMSPhotoRight` がそのログに登録され、仮想HMDがアクティブになったことを確認する。以前の比較は同じ仮想ディスプレイ方式の `offscreen` を使った。通常の `openvrpaths.vrpath` と普段のドライバー登録を切り替える必要はない。 [テスト用ドライバー](../../tools/virtual-hmd/photo_hands.cpp) · [設定の生成](../../tools/virtual-hmd/Prepare-VirtualPhoto.ps1)
 
+## MODなしの比較用コピーを用意する
+
+ゲームの隔離コピーには、Steamが配布する `Binaries` の実行ファイルとDLL、ゲームの起動に使う `Binaries/SETTINGS`、`GAMEDATA/INPUT`、`GAMEDATA/PCBANKS` 全体を揃える。MODが追加したプロキシDLLや設定、および `GAMEDATA/MODS` の中身はコピーしない。アーカイブをコピーするときは拡張子で絞らず、`BankSignatures.bin` も含める。
+
+内部ビルド186923では、同じ隔離コピーで `BankSignatures.bin` だけを退避すると起動エラーを再現し、元のファイルを復元すると仮想HMDでタイトル画面が表示された。左右Touchの認識と、仮想右トリガーでタイトル画面からゲームモード選択に進めることを確認した。
+
+準備時に `-StockGameRoot '<コピー先のゲームルート>'` を指定すると、署名ファイルと仮想Touchに必要な入力定義が揃い、このMODのプロキシDLLとMOD素材が外れているかを確認する。生成結果の `GameExe` が起動対象になる。
+
 ## 検証用のゲームを起動する
 
-通常のSteamクライアントを起動し、対象のゲームディレクトリにRust版をセットアップする。隔離したSteamVR設定を継承させるため、検証用PowerShellからゲームを直接VRで起動する。SteamVRログで仮想HMDがアクティブになったことを確認する。移設後に確認した範囲は仮想ドライバーの作成と入力ファイルの更新まで。
+通常のSteamクライアントを起動する。MODを比較する場合は、対象のゲームディレクトリにRust版をセットアップする。隔離したSteamVR設定を継承させるため、検証用PowerShellからゲームを直接VRで起動する。SteamVRログで仮想HMDがアクティブになったことを確認する。
 
 ```powershell
 $env:SteamAppId = '275850'
 $env:SteamGameId = '275850'
-$nmsExe = '<Steamライブラリ内のNMS.exe>'
+$nmsExe = '<対象のBinaries/NMS.exe>'
 Start-Process -FilePath $nmsExe -ArgumentList '-HmdEnable', '1' -WorkingDirectory (Split-Path -Parent $nmsExe)
 ```
+
+通常セーブを切り替えずにタイトル画面を確認する場合は、No Man's SkyのSteam Cloudがオフであることを確認し、ゲーム起動用のPowerShellで `USERPROFILE` を新規の検証用フォルダーに設定する。`APPDATA` と `LOCALAPPDATA` はそれぞれその配下の `AppData/Roaming` と `AppData/Local` に設定する。通常セーブを使う比較では、検証用コピーを準備してから進める。 [セーブ保護の手順](../../AGENTS.md#セーブを使う検証)
 
 入力を送る別のPowerShellでは `--state-file` に、準備時に表示された `HandState` のパスを指定する。再現条件に応じて検証用セーブに入った時点の視点を記録する。以前の宇宙の比較は、船外で保存したクリエイティブセーブのバックアップのコピーを使った。
 
 ## 仮想コントローラーで操作する
 
-VRのゲーム画面を確認し、左・右の仮想入力を使う。MOD使用警告で止まっている場合もボタンを押して離す。画面を見て反応した入力を記録する。ポインターの向きはコントローラー姿勢で変え、UIの位置と押す操作を確認してから進める。
+VRのゲーム画面を確認し、左・右の仮想入力を使う。両方のコントローラーが接続済みでも、SteamVRが片手の役割を割り当てていない場合がある。初回の入力で反応がないときは左右のグリップを一度ずつ押して離し、MOD使用警告では右トリガーを試す。
+
+メニューを指すには `--aim` で仮想Touchのポインターの方向を指定する。仮想ドライバーで使うQuest 2のモデルでは先端が本体の姿勢から37.4度下を向くため、`--aim` はその分だけ本体を上に傾ける。ヨーの正は左、ピッチの正は上。最初は `--press` を付けず、カーソルとハイライトを画面で確認する。組み合わせて使うと、姿勢の変更から0.25秒後に押す。
 
 ```powershell
 $handState = '<準備スクリプトが出力したHandState>'
 $control = './tools/virtual-hmd/set_test_hand.py'
-py -3.13 $control --state-file $handState right --press first --seconds 0.45
-py -3.13 $control --state-file $handState right --angles 0 -15 0
-py -3.13 $control --state-file $handState right --press trigger --seconds 0.45
+py -3.13 $control --state-file $handState right --position 0.18 -0.15 -0.30 --aim 22 -1.4
+py -3.13 $control --state-file $handState right --aim 22 -1.4 --press trigger --seconds 1.15
+py -3.13 $control --state-file $handState right --aim 14 10.6 --press trigger --seconds 0.52
 ```
+
+この例は、頭が原点を正面に向いているときに、タイトル画面の「オプション」を指して開き、その中の「カメラ」を選ぶ。ゲーム内のポーズメニューや、頭を動かしてから開いた画面ではパネルの位置が変わるので、同じように画面を見ながら方向を調整する。
 
 | 値 | 操作 |
 | --- | --- |
@@ -53,6 +67,7 @@ py -3.13 $control --state-file $handState right --press trigger --seconds 0.45
 | `right --press first` / `right --press second` | A / B |
 | `--press trigger` / `--press grip` / `--press stick` | トリガー / グリップ / スティック押下 |
 | `--position x y z` / `--angles yaw pitch roll` | メートル単位の座標と度単位の回転。対象は `left`、`right`、`head`。 |
+| `--aim yaw pitch` | 左右のTouchのポインター方向を度で指定する。 |
 | `--joystick x y` | 入力軸の指定。離すと中立に戻る。 |
 
 フォトモード内の標準シャッターには仮想右トリガーを使った。検証版でQuest標準の長押し経路を使える条件なら、左の `second` を0.7秒程度押して入場を試せる。入力の割り当てが違う場合は、その版の操作でフォトモードに入り、実際に表示された状態を確認する。長押しの検証を目的としない場合には、検証用のフックからゲーム標準の入場処理を呼ぶ方法も過去に使った。 [仮想入力のコマンド](../../tools/virtual-hmd/set_test_hand.py) · [撮影ショートカット](controls.md#フォトモードに直接入る長押し)

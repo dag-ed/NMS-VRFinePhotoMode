@@ -1,5 +1,10 @@
-use serde::Deserialize;
-use std::{fs, io, path::Path};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    io::Write,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use xmltree::{Element, XMLNode};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,9 +53,9 @@ impl Size {
 pub const PHOTO_RESOURCE: &str = "PIPELINES/NMSVR_PHOTO.BIN";
 pub const BASE_THUMBNAIL_RESOURCE: &str = "PIPELINES/NMSVR_BASE_THUMBNAIL.BIN";
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum ResolutionMode {
+pub(crate) enum ResolutionMode {
     Desktop,
     #[default]
     Custom,
@@ -64,7 +69,7 @@ pub enum ResolutionSource {
     Prepared,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct PhotoOptions {
     #[serde(default = "enabled")]
     pub show_frame: bool,
@@ -72,17 +77,71 @@ pub struct PhotoOptions {
     pub include_glyphs: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawSettings {
-    width: u32,
-    height: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct PhotoConfig {
+    pub width: u32,
+    pub height: u32,
     #[serde(default)]
-    resolution_mode: ResolutionMode,
-    vertical_fov: f64,
+    pub resolution_mode: ResolutionMode,
+    pub vertical_fov: f64,
     #[serde(default = "enabled")]
-    enable_photo_shortcut: bool,
+    pub enable_photo_shortcut: bool,
     #[serde(flatten)]
-    options: PhotoOptions,
+    pub options: PhotoOptions,
+}
+
+impl PhotoConfig {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let config: Self = decode(&fs::read_to_string(path)?)?;
+        config.custom_size()?;
+        validated_fov(config.vertical_fov)?;
+        Ok(config)
+    }
+
+    pub(crate) fn custom_size(self) -> io::Result<Size> {
+        Size::new(self.width, self.height)
+    }
+
+    pub(crate) fn effective_size(self, executable: &Path) -> io::Result<Size> {
+        Ok(Settings::resolve(self, None, || read_desktop_resolution(executable))?.size)
+    }
+
+    pub(crate) fn save(self, path: &Path, previous: Self) -> io::Result<()> {
+        self.custom_size()?;
+        validated_fov(self.vertical_fov)?;
+        let old = fs::read_to_string(path)?;
+        if decode::<Self>(&old)? != previous {
+            return Err(io::Error::other(
+                "Photo settings changed outside the settings screen",
+            ));
+        }
+        let mut document: serde_json::Map<String, serde_json::Value> = decode(&old)?;
+        let changed: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::to_value(self)?)?;
+        document.extend(changed);
+
+        // Stage the update beside the original and publish it only after the write completes.
+        static NEXT_EDIT: AtomicUsize = AtomicUsize::new(0);
+        let edit = NEXT_EDIT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("{}.{}.tmp", std::process::id(), edit));
+        let mut file = fs::File::create_new(&temp)?;
+        let staged = (|| {
+            serde_json::to_writer_pretty(&mut file, &document)?;
+            file.write_all(b"\n")?;
+            file.sync_all()
+        })();
+        drop(file);
+        let result = staged.and_then(|()| {
+            if fs::read_to_string(path)? != old {
+                return Err(io::Error::other("Photo settings changed during the write"));
+            }
+            fs::rename(&temp, path)
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,31 +155,25 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(path: &Path, game_exe: &Path, prepared: Option<Size>) -> io::Result<Self> {
-        let raw: RawSettings = decode(&fs::read_to_string(path)?)?;
-        Self::resolve(raw, prepared, || {
-            let binaries = game_exe
-                .parent()
-                .ok_or_else(|| invalid("Game executable has no parent"))?;
-            desktop_resolution(&fs::read(
-                binaries.join("SETTINGS/TKGRAPHICSSETTINGS.MXML"),
-            )?)
-        })
+        let raw = decode(&fs::read_to_string(path)?)?;
+        Self::resolve(raw, prepared, || read_desktop_resolution(game_exe))
     }
 
-    pub fn reload_options(&mut self, path: &Path) -> io::Result<()> {
-        self.options = decode(&fs::read_to_string(path)?)?;
+    pub fn reload_photo_defaults(&mut self, path: &Path) -> io::Result<()> {
+        let raw: PhotoConfig = decode(&fs::read_to_string(path)?)?;
+        let vertical_fov = validated_fov(raw.vertical_fov)?;
+        self.vertical_fov = vertical_fov;
+        self.options = raw.options;
         Ok(())
     }
 
     fn resolve(
-        raw: RawSettings,
+        raw: PhotoConfig,
         prepared: Option<Size>,
         desktop: impl FnOnce() -> io::Result<Size>,
     ) -> io::Result<Self> {
-        let fallback = Size::new(raw.width, raw.height)?;
-        if !(1.0..=150.0).contains(&raw.vertical_fov) {
-            return Err(invalid("vertical_fov must be between 1 and 150 degrees"));
-        }
+        let fallback = raw.custom_size()?;
+        let vertical_fov = validated_fov(raw.vertical_fov)?;
         let (size, source) = match (prepared, raw.resolution_mode) {
             (Some(size), _) => (size, ResolutionSource::Prepared),
             (None, ResolutionMode::Custom) => (fallback, ResolutionSource::Custom),
@@ -132,7 +185,7 @@ impl Settings {
         Ok(Self {
             size,
             source,
-            vertical_fov: raw.vertical_fov as f32,
+            vertical_fov,
             enable_photo_shortcut: raw.enable_photo_shortcut,
             options: raw.options,
         })
@@ -147,12 +200,28 @@ fn enabled() -> bool {
     true
 }
 
+fn validated_fov(value: f64) -> io::Result<f32> {
+    if !(1.0..=150.0).contains(&value) {
+        return Err(invalid("vertical_fov must be between 1 and 150 degrees"));
+    }
+    Ok(value as f32)
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 fn parse_dimension(text: &str) -> io::Result<u32> {
     text.trim().parse().map_err(io::Error::other)
+}
+
+fn read_desktop_resolution(game_exe: &Path) -> io::Result<Size> {
+    let binaries = game_exe
+        .parent()
+        .ok_or_else(|| invalid("Game executable has no parent"))?;
+    desktop_resolution(&fs::read(
+        binaries.join("SETTINGS/TKGRAPHICSSETTINGS.MXML"),
+    )?)
 }
 
 fn desktop_resolution(xml: &[u8]) -> io::Result<Size> {
