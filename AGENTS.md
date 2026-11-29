@@ -2,15 +2,15 @@
 
 ## ドキュメントと作業範囲
 
-- ルートの `README.md` は利用者向けです。機能、対応環境、インストール、操作・設定、ライセンスを案内します。ビルド、GitHub Actions、タグ付け、リリースの手順は `CONTRIBUTING.md` に置きます。配布ZIPに入る利用者向けの導入案内は `research/README-dll-photo.md` です。
+- ルートの `README.md` は利用者向けです。機能、対応環境、インストール、操作・設定、ライセンスを案内します。ビルド、GitHub Actions、タグ付け、リリースの手順は `CONTRIBUTING.md` に置きます。Rust版の配布ZIPに入る利用者向けの導入案内は `research/README-rust-photo.md` です。
 - 個別の変更範囲と完了条件は依頼やIssueで確認します。継続して守る仕様を変更した場合は、[VRフォトモード仕様](docs/spec/vr-photo.md) と、影響する利用者向けの説明を更新します。実装の仕組み、確認した条件と結果、未確定の点は [技術資料](research/notes/index.md) に記録します。
-- ローカルの変更やコミットを確認し、依頼に必要な差分だけを扱います。リモートへのpush、タグの送信、リリースの公開は利用者が行うため、必要なコマンドを提示します。ゲーム本体・稼働中のMOD・通常セーブを操作する場合も、依頼された範囲に従います。
+- ローカルの変更やコミットを確認し、依頼に必要な差分だけを扱います。リモートへのpush、タグの送信、リリースの公開は利用者の許可を得て行います。ゲーム本体・稼働中のMOD・通常セーブを操作する場合も、依頼された範囲に従います。
 
 ## 実装の入口
 
-- `research/start_steam_photo.py` はSteamのランチャーです。`research/vr_photo/launch.py` がNMS.pyとpyMHFを使ってプロファイルを読み込みます。配布経路を直すときは `research/package_vr_photo.py` が収録するプロファイルと、その参照先を確認します。
-- `research/vr_photo/stock_effects_186686.py` が撮影命令、描画設定の切り替え、復帰を扱います。撮影用の描画パイプラインは `research/build_stock_photo_effects.py` と `research/build_sized_photo_pipeline.py` で生成します。利用者が変更する撮影設定の既定値は `research/vr_photo/photo_settings.json` にあります。
-- `native/` に撮影枠、コントローラーの入力、胸部プレート表示のDLLがあります。ゲーム内関数やバイナリの位置はビルド依存です。ゲーム更新時は実行ファイルのSHA-256と対象箇所を照合し、確認できたビルドを `research/vr_photo/stock_builds.py`、セットアップ、関連する検証と合わせて更新します。
+- 配布DLLは `rust/src/lib.rs` から初期化します。`photo_capture.rs` が撮影命令、描画設定の切り替え、復帰、グリフ合成を扱い、`photo_ui.rs` と `openvr_*.rs` が入退場、入力、撮影枠を扱います。
+- `rust/src/bin/prepare_renderer.rs` と `rust/src/installer.rs` がセットアップの入口です。撮影素材は `rust/src/assets.rs` で生成し、設定の既定値は `research/vr_photo/photo_settings.json` にあります。
+- ゲーム更新時は実行ファイルのSHA-256を扱う `rust/src/pause.rs` と、フック、素材生成、セットアップの対象箇所を照合します。OpenVRの関数テーブルは対象バージョンの公式ヘッダーと照合します。旧Python版の `research/vr_photo/` とC++版の `native/` は既存の動作や素材生成との比較に使えます。
 
 ## 仕様に関わる変更
 
@@ -27,7 +27,7 @@
 
 - 描画差は、同じセーブ地点・構図・時刻・設定をできる限りそろえて、非VRのゲーム内写真、VR表示、VRのゲーム内写真を比べます。疑わしい工程は同じシャッターで処理前後を観測します。性能は撮影前、通常プレイへの復帰後、再入場と再撮影後のフレーム時間やGPUメモリを比較します。再入場で重くなる場合は、描画リソースの確保・解放と実際の描画を分けて調べます。
 - 入力・描画・復元の変更では、対象の既存テストを実行します。準備済みの環境では PowerShell から `& './.venv-3.13/Scripts/python.exe' -m unittest discover -s research -p 'test_*.py'` を使えます。一部のテストは `build/` の抽出済みパイプラインや解析用依存を使います。実行したテスト、仮想HMD、実機で確認した範囲をそれぞれ記録します。
-- ローカルとGitHub Actionsの配布ビルドは `build_release.py` を使い、ZIPの展開検査まで通します。配布ZIPには `LICENSE` と依存ライセンスを含めます。ゲーム由来の素材は `research/setup_photo.py` が各利用者のSteamインストールから生成します。ゲームの実行ファイル、抽出素材、セーブ、ログ、端末固有の設定は作業用フォルダーで管理します。
+- ローカルとGitHub ActionsのRust配布ビルドは `build_rust_release.ps1` を使います。配布ZIPには `LICENSE` と依存ライセンスを含めます。セットアップ実行ファイルは各利用者のSteamインストールからゲーム由来の素材を生成します。ゲームの実行ファイル、抽出素材、セーブ、ログ、端末固有の設定は作業用フォルダーで管理します。
 
 ## バージョンとタグ
 

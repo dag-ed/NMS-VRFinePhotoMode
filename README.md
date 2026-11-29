@@ -9,14 +9,14 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 
 ## インストール
 
-1. GitHubの **Releases** から `NMSVR_FinePhotoMode_DLL.zip` をダウンロードします。
-2. ゲームを終了し、ZIP内の `NMSVR_FinePhotoMode_DLL` フォルダーを、ゲームの `NMS.exe` がある `Binaries` に展開します。
-3. 展開したフォルダー内の `Install.cmd` を実行し、Steamの「プレイ」からVR版を起動します。Pythonは同梱され、Steamの起動オプションを追加する必要はありません。
+旧DLL版からの移行やRust版の更新では、展開前に撮影設定を保存してください。 [移行・更新の手順](research/README-rust-photo.md)
 
-旧ランチャー版からの移行、更新、アンインストールの手順は [導入案内](research/README-dll-photo.md) を参照してください。
+1. [GitHub Releases](https://github.com/dag-ed/NMS-VRFinePhotoMode/releases) から `NMSVR_FinePhotoMode_Rust.zip` を取得します。
+2. ゲームを終了し、ZIP内の `NMSVR_FinePhotoMode_Rust` フォルダーを、ゲームの `NMS.exe` がある `Binaries` に展開します。
+3. 展開したフォルダー内の `Install.cmd` を実行し、Steamの「プレイ」からVR版を起動します。Pythonや追加のSteam起動オプションは不要です。
 
-撮影解像度・画角・グリフ・撮影枠は [操作と設定](research/Photo-Settings.md) を参照してください。
+Rust版はSteam Frameで長押しによる入場と、宇宙ステーション内および地上でのゲーム内撮影を確認済みです。撮影解像度を変更した場合は、次のVR起動時に撮影用の描画素材を自動で更新します。画角・グリフ・撮影枠の設定方法も参照できます。 [操作と設定](research/Photo-Settings.md)
 
 ## ライセンス
 
-MOD本体のコードは [zlibライセンス](LICENSE)（SPDX ID `Zlib`）で配布します。OpenVRとMinHookのライセンスは [licenses](licenses/) にあります。
+MOD本体のコードは [zlibライセンス](LICENSE)（SPDX ID `Zlib`）で配布します。Rust版の依存ライブラリのライセンスは配布ZIPの `licenses` に収録しています。

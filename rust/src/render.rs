@@ -1,0 +1,290 @@
+use std::io;
+
+use crate::settings::Size;
+
+pub const PHOTO_STAGE: &str = "PhotoCleanCapture";
+const WEATHER_AND_WATER: [&str; 9] = [
+    "WaterRenderer",
+    "WaterState",
+    "WaterReflections",
+    "WaterGodRaysEnabled",
+    "RefractionsEnabled",
+    "LightShaftsEnabled",
+    "LightShaftsBlurEnabled",
+    "FogQuality",
+    "CloudQuality",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stage {
+    pub pipeline: u32,
+    pub index: i32,
+}
+
+pub trait Scene {
+    fn stage_count(&self, pipeline: u32) -> i32;
+    fn stage_index(&self, pipeline: u32, name: &str) -> Option<i32>;
+    fn stage_enabled(&self, stage: Stage) -> i32;
+    fn set_stage_enabled(&mut self, stage: Stage, value: i32);
+    fn variable_index(&self, pipeline: u32, name: &str) -> Option<i32>;
+    fn variable(&self, pipeline: u32, index: i32) -> i32;
+    fn set_variable(&mut self, pipeline: u32, index: i32, value: i32);
+}
+
+pub fn copy_capture_state(
+    scene: &mut impl Scene,
+    source: u32,
+    destination: u32,
+    photo: bool,
+) -> io::Result<()> {
+    let count = scene.stage_count(source);
+    if count < 0 || count.checked_add(1) != Some(scene.stage_count(destination)) {
+        return Err(io::Error::other("Unexpected sized scene layout"));
+    }
+    if photo {
+        let mut variables = [(0, 0); WEATHER_AND_WATER.len()];
+        for (slot, name) in variables.iter_mut().zip(WEATHER_AND_WATER) {
+            let a = scene.variable_index(source, name);
+            let b = scene.variable_index(destination, name);
+            match (a, b) {
+                (Some(a), Some(b)) if a >= 0 && b >= 0 => *slot = (a, b),
+                _ => return Err(io::Error::other(format!("Missing photo variable {name}"))),
+            }
+        }
+        for ((a, b), name) in variables.into_iter().zip(WEATHER_AND_WATER) {
+            let value = scene.variable(source, a);
+            if value != scene.variable(destination, b) {
+                scene.set_variable(destination, b, value);
+                if value != scene.variable(destination, b) {
+                    return Err(io::Error::other(format!(
+                        "Photo variable {name} did not take effect"
+                    )));
+                }
+            }
+        }
+    }
+    for index in 0..count {
+        let value = scene.stage_enabled(Stage {
+            pipeline: source,
+            index,
+        });
+        let target = Stage {
+            pipeline: destination,
+            index,
+        };
+        if value != scene.stage_enabled(target) {
+            scene.set_stage_enabled(target, value);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct PhotoStage {
+    active: Option<Stage>,
+    retry: bool,
+}
+
+impl PhotoStage {
+    pub fn is_pending(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn activate(
+        &mut self,
+        scene: &mut impl Scene,
+        source: u32,
+        target: Stage,
+    ) -> io::Result<()> {
+        if self.is_pending()
+            || target.index < 0
+            || target.index >= scene.stage_count(target.pipeline)
+            || scene.stage_index(target.pipeline, PHOTO_STAGE) != Some(target.index)
+            || scene.stage_enabled(target) != 0
+        {
+            return Err(io::Error::other("Cannot activate the selected photo stage"));
+        }
+        if source != target.pipeline {
+            copy_capture_state(scene, source, target.pipeline, true)?;
+        }
+        self.active = Some(target);
+        scene.set_stage_enabled(target, 1);
+        if scene.stage_enabled(target) != 1 {
+            let restore = self.restore(scene);
+            return Err(restore
+                .err()
+                .unwrap_or_else(|| io::Error::other("Photo stage activation unconfirmed")));
+        }
+        Ok(())
+    }
+
+    pub fn restore(&mut self, scene: &mut impl Scene) -> io::Result<()> {
+        let Some(stage) = self.active else {
+            return Ok(());
+        };
+        if self.retry && scene.stage_index(stage.pipeline, PHOTO_STAGE) != Some(stage.index) {
+            return Err(io::Error::other(
+                "Cannot retry restoration: original photo stage unavailable",
+            ));
+        }
+        scene.set_stage_enabled(stage, 0);
+        if scene.stage_enabled(stage) != 0 {
+            self.retry = true;
+            return Err(io::Error::other("Photo stage restoration unconfirmed"));
+        }
+        self.active = None;
+        self.retry = false;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projection {
+    pub vertical_fov: f32,
+    pub aspect: f32,
+}
+
+pub fn base_projection(
+    game_fov: f32,
+    third_person: bool,
+    camera_mode: u32,
+    desktop_first: f32,
+    desktop_third: f32,
+) -> Option<Projection> {
+    let vertical_fov = match (camera_mode, third_person) {
+        (5, false) => desktop_third * 0.5,
+        (4, true) => desktop_first * 0.5,
+        _ => game_fov,
+    };
+    (vertical_fov.is_finite() && vertical_fov > 0.0 && vertical_fov < 180.0).then_some(Projection {
+        vertical_fov,
+        aspect: Size::BASE_THUMBNAIL.aspect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct TestScene {
+        source_vars: [i32; 9],
+        destination_vars: [i32; 9],
+        stages: [i32; 3],
+        missing_var: Option<&'static str>,
+        fail_stage_write: bool,
+    }
+    impl Scene for TestScene {
+        fn stage_count(&self, pipeline: u32) -> i32 {
+            if pipeline == 1 { 2 } else { 3 }
+        }
+        fn stage_index(&self, pipeline: u32, name: &str) -> Option<i32> {
+            (pipeline == 2 && name == PHOTO_STAGE).then_some(2)
+        }
+        fn stage_enabled(&self, stage: Stage) -> i32 {
+            if stage.pipeline == 1 {
+                1
+            } else {
+                self.stages[stage.index as usize]
+            }
+        }
+        fn set_stage_enabled(&mut self, stage: Stage, value: i32) {
+            if stage.index != 2 || !self.fail_stage_write {
+                self.stages[stage.index as usize] = value;
+            }
+        }
+        fn variable_index(&self, pipeline: u32, name: &str) -> Option<i32> {
+            if pipeline == 2 && self.missing_var == Some(name) {
+                return None;
+            }
+            WEATHER_AND_WATER
+                .iter()
+                .position(|variable| *variable == name)
+                .map(|n| n as i32)
+        }
+        fn variable(&self, pipeline: u32, index: i32) -> i32 {
+            if pipeline == 1 {
+                self.source_vars[index as usize]
+            } else {
+                self.destination_vars[index as usize]
+            }
+        }
+        fn set_variable(&mut self, _: u32, index: i32, value: i32) {
+            self.destination_vars[index as usize] = value;
+        }
+    }
+
+    #[test]
+    fn copies_current_effects_and_restores_the_private_stage() {
+        let mut scene = TestScene {
+            source_vars: [1, 3, 1, 0, 1, 1, 1, 3, 2],
+            ..Default::default()
+        };
+        let mut activation = PhotoStage::default();
+        let target = Stage {
+            pipeline: 2,
+            index: 2,
+        };
+        activation.activate(&mut scene, 1, target).unwrap();
+        assert_eq!(scene.destination_vars, scene.source_vars);
+        assert!(activation.is_pending());
+        assert!(activation.activate(&mut scene, 1, target).is_err());
+        scene.fail_stage_write = true;
+        assert!(activation.restore(&mut scene).is_err());
+        assert!(activation.is_pending());
+        scene.fail_stage_write = false;
+        activation.restore(&mut scene).unwrap();
+        assert!(!activation.is_pending());
+        assert_eq!(scene.stage_enabled(target), 0);
+        scene.source_vars = [0; 9];
+        activation.activate(&mut scene, 1, target).unwrap();
+        assert_eq!(scene.destination_vars, [0; 9]);
+        activation.restore(&mut scene).unwrap();
+    }
+
+    #[test]
+    fn missing_effect_fails_before_changing_private_pipeline() {
+        let mut scene = TestScene {
+            source_vars: [1; 9],
+            missing_var: Some("CloudQuality"),
+            ..Default::default()
+        };
+        let mut activation = PhotoStage::default();
+        assert!(
+            activation
+                .activate(
+                    &mut scene,
+                    1,
+                    Stage {
+                        pipeline: 2,
+                        index: 2
+                    }
+                )
+                .is_err()
+        );
+        assert!(!activation.is_pending());
+        assert_eq!(scene.destination_vars, [0; 9]);
+        assert_eq!(scene.stages, [0; 3]);
+    }
+
+    #[test]
+    fn only_on_foot_alternatives_use_desktop_fov() {
+        for (camera, third_person, expected) in [
+            (4, false, 37.5),
+            (4, true, 35.0),
+            (5, false, 47.5),
+            (6, true, 37.5),
+            (7, false, 37.5),
+            (15, false, 37.5),
+        ] {
+            let result = base_projection(37.5, third_person, camera, 70.0, 95.0).unwrap();
+            assert_eq!(
+                result,
+                Projection {
+                    vertical_fov: expected,
+                    aspect: 16.0 / 9.0
+                }
+            );
+        }
+    }
+}
