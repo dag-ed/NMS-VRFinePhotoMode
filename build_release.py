@@ -50,7 +50,7 @@ def vcvars64():
     raise ValueError("Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload.")
 
 
-def package_dll(packager):
+def package_dll():
     cached = BUILD / PYTHON_RUNTIME
     if cached.is_file():
         data = cached.read_bytes()
@@ -71,10 +71,11 @@ def package_dll(packager):
         headless_pymhf(runtime)
         (runtime / "python313._pth").write_text(
             "python313.zip\n.\n..\n../vr_photo\nLib/site-packages\nimport site\n", encoding="ascii")
-        subprocess.run([*packager, "--dll-runtime", runtime], cwd=ROOT, check=True)
+        subprocess.run([sys.executable, ROOT / "research/package_vr_photo.py", "--dll-runtime", runtime],
+                       cwd=ROOT, check=True)
 
 
-def build(openvr, edition):
+def build(openvr):
     BUILD.mkdir(exist_ok=True)
     env = os.environ.copy()
     env["NMS_VR_VCVARS"] = str(vcvars64())
@@ -84,23 +85,15 @@ def build(openvr, edition):
         raise ValueError("The cyminhook 0.1.6 Windows wheel is missing its native headers or library.")
     env["NMS_VR_MINHOOK"] = str(minhook)
     env.pop("VCToolsInstallDir", None)
-    scripts = ["build_photo_button.cmd", "build_photo_frame.cmd", "build_vr_chest_armour.cmd"]
-    if edition in ("dll", "all"):
-        scripts.append("build_photo_proxy.cmd")
-    for script in scripts:
+    for script in ("build_photo_button.cmd", "build_photo_frame.cmd", "build_vr_chest_armour.cmd",
+                   "build_photo_proxy.cmd"):
         subprocess.run(["cmd.exe", "/d", "/c", str(Path("native") / script)], cwd=ROOT, env=env, check=True)
-    packager = [sys.executable, ROOT / "research/package_vr_photo.py", "--portable"]
-    if edition in ("launcher", "all"):
-        subprocess.run(packager, cwd=ROOT, check=True)
-    if edition in ("dll", "all"):
-        package_dll(packager)
+    package_dll()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--openvr-include", type=Path, help="Reuse an existing OpenVR 2.15.6 include folder.")
-    parser.add_argument("--edition", choices=("launcher", "dll", "all"), default="launcher",
-                        help="Select the launcher ZIP, the DLL ZIP, or both (default: launcher).")
     args = parser.parse_args()
     if not supported_python():
         parser.error(f"Run this build using {PYTHON_REQUIREMENT}.")
@@ -109,7 +102,7 @@ def main():
             python = ensure_environment(ROOT)
             subprocess.run([python, Path(__file__).resolve(), *sys.argv[1:]], check=True)
         else:
-            build(args.openvr_include, args.edition)
+            build(args.openvr_include)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed: {error}\n")
 

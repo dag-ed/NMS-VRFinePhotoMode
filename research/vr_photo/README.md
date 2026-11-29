@@ -1,6 +1,6 @@
 # NMS VR Photo 7.14 試験版
 
-以下は旧試験版の手順です。現行の通常起動版については [Steam Frame 撮影版](../README-stock-photo.md) を参照してください。
+以下は旧試験版の手順です。現行の通常起動版については [DLL版](../README-dll-photo.md) を参照してください。
 
 WindowsのSteam版 No Man’s Sky 7.14（Steam build 26540391、内部ビルド185034）用のNMS.py MOD。ソロのVRフォトモードで、ゲーム標準の停止判定とシャッターを使います。ゲームのセーブと別の場所に、PC側で単眼のSDR PNGを保存します。
 

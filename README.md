@@ -9,12 +9,11 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 
 ## インストール
 
-GitHubの **Releases** から、次のどちらか一方を選びます。
+1. GitHubの **Releases** から `NMSVR_FinePhotoMode_DLL.zip` をダウンロードします。
+2. ゲームを終了し、ZIP内の `NMSVR_FinePhotoMode_DLL` フォルダーを、ゲームの `NMS.exe` がある `Binaries` に展開します。
+3. 展開したフォルダー内の `Install.cmd` を実行し、Steamの「プレイ」からVR版を起動します。Pythonは同梱され、Steamの起動オプションを追加する必要はありません。
 
-| ZIP | 導入方法 |
-| --- | --- |
-| `NMSVR_FinePhotoMode_DLL.zip` | DLL版（試験提供）。Python同梱。初回セットアップ後はSteamの「プレイ」からVR版を起動します。 [DLL版の導入手順](research/README-dll-photo.md) |
-| `NMSVR_FinePhotoMode_Windows.zip` | ランチャー版。Windows x64版のPython 3.13を入れ、`Install.cmd` がコピーしたSteam起動オプションを設定します。 [ランチャー版の導入手順](research/README-stock-photo.md) |
+旧ランチャー版からの移行、更新、アンインストールの手順は [導入案内](research/README-dll-photo.md) を参照してください。
 
 撮影解像度・画角・グリフ・撮影枠は [操作と設定](research/Photo-Settings.md) を参照してください。
 

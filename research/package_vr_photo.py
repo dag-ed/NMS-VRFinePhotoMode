@@ -17,14 +17,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chest-armour", action="store_true", help="Build the local VR chest armour trial")
     parser.add_argument("--water-diagnostic", action="store_true", help="Record water data in the VR shutter readback")
-    parser.add_argument("--portable", action="store_true", help="Build a distributable ZIP with local setup")
     parser.add_argument("--dll-runtime", type=Path, help="Prepared embedded Python for the DLL edition")
     args = parser.parse_args()
-    if args.dll_runtime and not args.portable:
-        parser.error("--dll-runtime requires --portable")
-    if args.portable:
+    if args.dll_runtime:
         if args.water_diagnostic:
-            parser.error("--portable is for the standard photo mode.")
+            parser.error("--dll-runtime packages the standard photo mode.")
         args.chest_armour = True
     if args.water_diagnostic and not args.chest_armour:
         parser.error("--water-diagnostic requires --chest-armour")
@@ -33,8 +30,8 @@ def main():
     name += "_multiplayer_photo_effects"
     if args.water_diagnostic:
         name += "_water_diagnostic"
-    if args.portable:
-        name = "NMSVR_FinePhotoMode_DLL" if args.dll_runtime else "NMSVR_FinePhotoMode_Windows"
+    if args.dll_runtime:
+        name = "NMSVR_FinePhotoMode_DLL"
     output = root / "dist" / (name + ".zip")
     output.parent.mkdir(exist_ok=True)
     files = {
@@ -66,20 +63,18 @@ def main():
         module = Path("vr_photo/photo_water_diagnostic.py")
         files[module] = research / module
         files[Path("WATER-DIAGNOSTIC.md")] = research / "README-water-diagnostic.md"
-    if args.portable:
+    if args.dll_runtime:
         files[Path("requirements.txt")] = root / "requirements.txt"
-        for filename in ("Install.cmd", "setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
+        for filename in ("dll_bootstrap.py", "setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
                          "build_combine_comparison.py", "prepare_vr_address_assets.py"):
             files[Path(filename)] = research / filename
-        if args.dll_runtime:
-            files[Path("README.md")] = research / "README-dll-photo.md"
-            files[Path("Install.cmd")] = research / "Install-DLL.cmd"
-            files[Path("dll_bootstrap.py")] = research / "dll_bootstrap.py"
-            files[Path("xinput9_1_0.dll")] = root / "build/xinput9_1_0.dll"
-            for source in args.dll_runtime.rglob("*"):
-                relative = source.relative_to(args.dll_runtime)
-                if source.is_file() and not {"__pycache__", "Scripts", "bin"}.intersection(relative.parts):
-                    files[Path("runtime") / relative] = source
+        files[Path("README.md")] = research / "README-dll-photo.md"
+        files[Path("Install.cmd")] = research / "Install-DLL.cmd"
+        files[Path("xinput9_1_0.dll")] = root / "build/xinput9_1_0.dll"
+        for source in args.dll_runtime.rglob("*"):
+            relative = source.relative_to(args.dll_runtime)
+            if source.is_file() and not {"__pycache__", "Scripts", "bin"}.intersection(relative.parts):
+                files[Path("runtime") / relative] = source
     else:
         for filename in ("portals.png", "gamefont.ttf", "japanesefont.ttf", "koreanfont.ttf"):
             files[Path("vr_photo/assets") / filename] = root / "build/vr-address-assets" / filename
