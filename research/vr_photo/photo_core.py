@@ -1,24 +1,61 @@
-"""Camera and SDR export shared by the NMS 7.14 mod and its emulator."""
+"""Camera settings shared by the launcher, photo mod and legacy SDR export."""
 from array import array
 from ctypes import c_float
 from datetime import datetime
 import json
+import logging
 import math
 from pathlib import Path
 import struct
 import uuid
+from xml.etree import ElementTree as ET
 import zlib
 
 
+LAUNCH_RESOLUTION = "NMS_VR_PHOTO_LAUNCH_RESOLUTION"
+log = logging.getLogger("NMS.VRPhoto")
+
+
+def photo_resolution(width, height):
+    if (any(type(n) is not int or not 1 <= n <= 8192 for n in (width, height))
+            or width * height > 16_777_216):
+        raise ValueError("Photo dimensions exceed the 8192-side / 16 megapixel limit")
+    return width, height
+
+
+def desktop_resolution(game_exe):
+    graphics = Path(game_exe).parent / "SETTINGS/TKGRAPHICSSETTINGS.MXML"
+    root = ET.parse(graphics).getroot()
+    dimensions = []
+    for name in ("ResolutionWidth", "ResolutionHeight"):
+        field, = root.findall(f"./Property[@name='{name}']")
+        dimensions.append(int(field.get("value", "")))
+    return photo_resolution(*dimensions)
+
+
 class Settings:
-    def __init__(self, path):
+    def __init__(self, path, game_exe=None, *, launch_resolution=None):
         self.path = Path(path)
         data = json.loads(self.path.read_text(encoding="utf-8-sig"))
         self.set_photo_options(data)
-        self.width, self.height = data["width"], data["height"]
-        if (any(type(n) is not int or not 1 <= n <= 8192 for n in (self.width, self.height))
-                or self.width * self.height > 16_777_216):
-            raise ValueError("Photo dimensions exceed the 8192-side / 16 megapixel trial budget")
+        self.width, self.height = photo_resolution(data["width"], data["height"])
+        mode = data.get("resolution_mode", "custom")
+        if mode not in ("desktop", "custom"):
+            raise ValueError("resolution_mode must be 'desktop' or 'custom'")
+        self.resolution_source = mode
+        if launch_resolution is not None:
+            width, height = map(int, launch_resolution.split("x"))
+            self.width, self.height = photo_resolution(width, height)
+            self.resolution_source = "launcher"
+        elif mode == "desktop":
+            self.resolution_source = "custom fallback"
+            if game_exe is not None:
+                try:
+                    self.width, self.height = desktop_resolution(game_exe)
+                except (OSError, ET.ParseError, ValueError) as exc:
+                    log.warning("Desktop photo resolution unavailable, using %dx%d: %s", self.width, self.height, exc)
+                else:
+                    self.resolution_source = "desktop"
         self.fov = data["vertical_fov"]
         self.lock = data["lock_first_shot"]
         self.enable_photo_shortcut = data.get("enable_photo_shortcut", True)

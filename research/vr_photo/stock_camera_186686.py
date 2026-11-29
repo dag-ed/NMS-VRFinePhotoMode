@@ -1,6 +1,7 @@
 """Stock VR photo target and native solo pause for supported Steam builds."""
 import ctypes as C
 import logging
+import os
 from pathlib import Path
 
 from pymhf.core import _internal
@@ -10,7 +11,7 @@ from pymhf.core.hooking import get_caller, manual_hook
 import pause_trial
 import stock_pause_186686
 from stock_builds import STOCK_RENDERERS, renderer_for_file
-from photo_core import Settings
+from photo_core import LAUNCH_RESOLUTION, Settings
 from vr_shutter import P, I, SHUTTER, TARGET
 
 
@@ -34,8 +35,10 @@ class StockCamera186686(pause_trial.PhotoPauseTrial):
     def __init__(self):
         super().__init__()
         self.native_pause_attempted = False
-        self.settings = Settings(Path(__file__).with_name("photo_settings.json"))
-        log.info("Stock VR photo ready (186686): %dx%d", self.settings.width, self.settings.height)
+        self.settings = Settings(Path(__file__).with_name("photo_settings.json"), _internal.BINARY_PATH,
+                                 launch_resolution=os.environ.get(LAUNCH_RESOLUTION))
+        log.info("Stock VR photo ready (186686): %dx%d (%s), vertical FOV %.2f",
+                 self.settings.width, self.settings.height, self.settings.resolution_source, self.settings.fov)
 
     def local_photo(self, scene, states=(2,)):
         if not scene or self.scene.value != scene or self.mode.value != 5:

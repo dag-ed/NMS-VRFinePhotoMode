@@ -1,11 +1,16 @@
 """Run with the photo SDK Python and the extracted stock-effects pipeline."""
+from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from build_sized_photo_pipeline import clear_previous_scene, make_pipeline, sized_scene
+import start_steam_photo as launcher
+from vr_photo.photo_core import LAUNCH_RESOLUTION, Settings
 from vr_photo.photo_scene import BASE_THUMBNAIL, resource_name
 
 
@@ -118,6 +123,53 @@ class SizedSceneTests(unittest.TestCase):
                 clear_previous_scene(folder)
             self.assertEqual(dest.read_bytes(), b"edited")
             self.assertEqual(source.read_bytes(), self.source)
+
+    def test_launcher_freezes_desktop_size_for_pipeline_and_injected_camera(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "Binaries/NMS.exe"
+            graphics = game.parent / "SETTINGS/TKGRAPHICSSETTINGS.MXML"
+            graphics.parent.mkdir(parents=True)
+            game.write_bytes(b"test game")
+            settings = graphics.with_name("GCUSERSETTINGSDATA.MXML")
+            settings.write_bytes(b'<Data><Property name="VRVignetteStrength" value="80.000000" /></Data>')
+            graphics.write_bytes(b'<Data><Property name="ResolutionWidth" value="1537" />'
+                                 b'<Property name="ResolutionHeight" value="997" /></Data>')
+            mod = root / "mod"
+            (mod / "logs").mkdir(parents=True)
+            photo_config = mod / "photo_settings.json"
+            photo_config.write_bytes((Path(__file__).with_name("vr_photo") / photo_config.name).read_bytes())
+            data = root / "GAMEDATA"
+            mods = data / "MODS"
+            mods.mkdir(parents=True)
+            stored = data / (launcher.STOCK_EFFECTS + ".completed")
+            original = Path("PIPELINES/PIPELINEDEFERREDVR.BIN")
+            (stored / original).parent.mkdir(parents=True)
+            (stored / original).write_bytes(self.source)
+            active = mods / launcher.STOCK_EFFECTS
+            output = active / resource_name(1537, 997)
+
+            def launch_game(_arguments, _log, profile, *, environment):
+                self.assertEqual(profile, "--stock-effects")
+                pipeline = ET.parse(output)
+                self.assertTrue(pipeline.findall(".//RenderTarget[@width='1537'][@height='997']"))
+                graphics.write_bytes(b'<Data><Property name="ResolutionWidth" value="2560" />'
+                                     b'<Property name="ResolutionHeight" value="1440" /></Data>')
+                injected = Settings(photo_config, game, launch_resolution=environment[LAUNCH_RESOLUTION])
+                self.assertEqual((injected.width, injected.height), (1537, 997))
+                return 0
+
+            digest = sha256(game.read_bytes()).hexdigest()
+            log = StringIO()
+            with (patch.object(launcher, "GAME", game), patch.object(launcher, "MOD", mod),
+                  patch("psutil.process_iter", return_value=[]),
+                  patch.dict(launcher.STOCK_RENDERERS, {digest: SimpleNamespace(sized_scene=True)}),
+                  patch.object(launcher, "trial_assets", return_value={original: sha256(self.source).hexdigest()}),
+                  patch.object(launcher, "launch_game", side_effect=launch_game)):
+                self.assertEqual(launcher.launch([str(game), "-HmdEnable", "1"], log), 0)
+            self.assertIn("Photo resolution: 1537x997 (desktop)", log.getvalue())
+            self.assertFalse(active.exists())
+            self.assertEqual((stored / original).read_bytes(), self.source)
 
 
 if __name__ == "__main__":

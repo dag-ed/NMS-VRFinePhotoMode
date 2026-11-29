@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from vr_photo.photo_scene import BASE_SIZE, BASE_THUMBNAIL, resource_name
+from vr_photo.photo_core import photo_resolution
 
 
 DISABLED_STAGE = "PhotoFoveatedDisabled"
@@ -75,8 +76,7 @@ def prepare_shutter_sky(root):
 
 
 def make_pipeline(source, width, height, *, water_diagnostic=False):
-    if min(width, height) < 1 or max(width, height) > 8192 or width * height > 16_777_216:
-        raise ValueError("Invalid camera target dimensions")
+    photo_resolution(width, height)
     root = ET.fromstring(source)
     targets = root.findall(".//RenderTarget")
     if not targets or root.find(".//Stage[@id='PhotoCleanCapture']") is None:

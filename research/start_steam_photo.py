@@ -24,7 +24,7 @@ if __name__ == "__main__":
 
 from vr_photo.stock_builds import STOCK_RENDERERS
 from build_sized_photo_pipeline import clear_previous_scene, sized_scene
-from vr_photo.photo_core import Settings
+from vr_photo.photo_core import LAUNCH_RESOLUTION, Settings
 
 
 GAME = Path(r"E:\SteamLibrary\steamapps\common\No Man's Sky\Binaries\NMS.exe")
@@ -107,7 +107,7 @@ def vr_requested(arguments):
 
 
 @contextmanager
-def one_run_mask(data, is_vr, log):
+def one_run_mask(data, is_vr, log, *, game_environment=None):
     pending = [name for name in TRIAL_PROFILES
                if (data / (name + ".nextVR")).exists() or (data / "MODS" / name).exists()]
     if len(pending) > 1:
@@ -175,7 +175,14 @@ def one_run_mask(data, is_vr, log):
                 print("Verified before launch: tagged photo vignette correction, mask override and VR vignette 0", file=log, flush=True)
             print("Selected photo trial:", TRIAL_PROFILES[name], file=log, flush=True)
             if renderer and renderer.sized_scene:
-                with sized_scene(active, Settings(MOD / "photo_settings.json")):
+                photo = Settings(MOD / "photo_settings.json", data.parent / "Binaries/NMS.exe")
+                resolution = f"{photo.width}x{photo.height}"
+                print(f"Photo resolution: {resolution} ({photo.resolution_source})", file=log, flush=True)
+                if game_environment is not None:
+                    # The injected mod uses the same size that named this pipeline,
+                    # even if the desktop graphics file changes during startup.
+                    game_environment[LAUNCH_RESOLUTION] = resolution
+                with sized_scene(active, photo):
                     yield TRIAL_PROFILES[name]
             else:
                 yield TRIAL_PROFILES[name]
@@ -193,16 +200,19 @@ def one_run_mask(data, is_vr, log):
 def launch(arguments, log):
     if not arguments or Path(arguments[0]).resolve() != GAME:
         raise ValueError("Expected the Steam launch command for the installed NMS.exe.")
-    with one_run_mask(GAME.parent.parent / "GAMEDATA", vr_requested(arguments[1:]), log) as compare:
-        result = launch_game(arguments, log, compare)
+    environment = os.environ.copy()
+    environment.pop(LAUNCH_RESOLUTION, None)
+    with one_run_mask(GAME.parent.parent / "GAMEDATA", vr_requested(arguments[1:]), log,
+                      game_environment=environment) as compare:
+        result = launch_game(arguments, log, compare, environment=environment)
     if compare and compare not in (TRIAL_PROFILES[STOCK_SIZE_TRIAL], TRIAL_PROFILES[STOCK_EFFECTS]):
         processor = Path(__file__).with_name("compare_brightness.py")
         subprocess.run([sys.executable, str(processor), "--neutralize"], stdout=log, stderr=log, check=True)
     return result
 
 
-def launch_game(arguments, log, compare=False):
-    game = subprocess.Popen([str(GAME), *arguments[1:]], cwd=GAME.parent)
+def launch_game(arguments, log, compare=False, *, environment=None):
+    game = subprocess.Popen([str(GAME), *arguments[1:]], cwd=GAME.parent, env=environment)
     if not vr_requested(arguments[1:]):
         print("Desktop launch", file=log, flush=True)
         return game.wait()
