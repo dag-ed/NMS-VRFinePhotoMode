@@ -3,9 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import struct
-import subprocess
 import sys
-import tempfile
 
 from build_combine_comparison import replace_once
 
@@ -56,44 +54,43 @@ def camera_pipeline(data):
     return data.replace(b'</CommandQueue>', b'<Stage id="PhotoCleanCapture" enabled="false"></Stage>\n  </CommandQueue>')
 
 
-def mark_standard_combine(source, dest, tools, fragment):
-    # Both original modules have been hash-checked. Their per-frame uniforms
-    # use different SPIR-V IDs, but the framebuffer dimensions are member 32.
+def instruction(opcode, *operands):
+    return struct.pack(f"<{len(operands) + 1}I", ((len(operands) + 1) << 16) | opcode, *operands)
+
+
+def mark_standard_combine(data, fragment):
+    # The input modules are checked against STOCK first. These are the IDs
+    # preserved by the original spirv-as build, including its generator word.
     pointer, uniforms, zero = (572, 570, 542) if fragment else (583, 580, 581)
     result, red, green, blue = (1202, 2190, 2219, 2248) if fragment else (1212, 2230, 2259, 2288)
-    marker = 0.75 if fragment else 0.875
-    output = f"%{result} = OpCompositeConstruct %440 %{red} %{green} %{blue}"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        asm = Path(tmp) / "standard.spvasm"
-        subprocess.run([tools / "spirv-dis.exe", "--raw-id", source, "-o", asm], check=True)
-        text = asm.read_text(encoding="utf-8")
-        text = replace_once(text, "%33 = OpFunction", f"""
-%sizeMember = OpConstant %53 32
-%testWidth = OpConstant %35 1920
-%testHeight = OpConstant %35 1080
-%stockMarker = OpConstant %35 {marker}
-%33 = OpFunction""")
-        text = replace_once(text, output + " %144", f"""
-%widthPtr = OpAccessChain %{pointer} %{uniforms} %{zero} %{zero} %sizeMember %141
-%heightPtr = OpAccessChain %{pointer} %{uniforms} %{zero} %{zero} %sizeMember %145
-%width = OpLoad %35 %widthPtr
-%height = OpLoad %35 %heightPtr
-%widthOK = OpFOrdEqual %155 %width %testWidth
-%heightOK = OpFOrdEqual %155 %height %testHeight
-%matchSize = OpLogicalAnd %155 %widthOK %heightOK
-%alpha = OpSelect %35 %matchSize %stockMarker %144
-{output} %alpha""")
-        asm.write_text(text, encoding="utf-8")
-        binary = Path(tmp) / "standard.spv"
-        subprocess.run([tools / "spirv-as.exe", "--target-env", "vulkan1.1",
-                        "--preserve-numeric-ids", asm, "-o", binary], check=True)
-        subprocess.run([tools / "spirv-val.exe", "--target-env", "vulkan1.1", binary], check=True)
-        binary.replace(dest)
-    print(dest.name, sha256(dest.read_bytes()).hexdigest())
+    marker = 0x3f400000 if fragment else 0x3f600000
+    op_constant, op_function, op_access_chain = 43, 54, 65
+    op_load, op_equal, op_and, op_select, op_construct = 61, 180, 167, 169, 80
+    first_function = instruction(op_function, 31, 33, 0, 32)
+    constants = b"".join((
+        instruction(op_constant, 53, 37, 32),
+        instruction(op_constant, 35, 38, 0x44f00000),  # 1920.0
+        instruction(op_constant, 35, 39, 0x44870000),  # 1080.0
+        instruction(op_constant, 35, 40, marker),
+    ))
+    alpha = b"".join((
+        instruction(op_access_chain, pointer, 41, uniforms, zero, zero, 37, 141),
+        instruction(op_access_chain, pointer, 42, uniforms, zero, zero, 37, 145),
+        instruction(op_load, 35, 43, 41),
+        instruction(op_load, 35, 44, 42),
+        instruction(op_equal, 155, 45, 43, 38),
+        instruction(op_equal, 155, 46, 44, 39),
+        instruction(op_and, 155, 48, 45, 46),
+        instruction(op_select, 35, 49, 48, 40, 144),
+    ))
+    old_output = instruction(op_construct, 440, result, red, green, blue, 144)
+    new_output = instruction(op_construct, 440, result, red, green, blue, 49)
+    data = replace_once(data, first_function, constants + first_function)
+    data = replace_once(data, old_output, alpha + new_output)
+    return data[:8] + struct.pack("<I", 0x00070000) + data[12:]
 
 
-def build(source, output, tools):
+def build(source, output):
     for file, digest in STOCK.items():
         data = (source / file).read_bytes()
         if sha256(data).hexdigest() != digest:
@@ -107,7 +104,10 @@ def build(source, output, tools):
             # Only the added context references these copies. Substitute float 1.0
             # for the final vignette operand of OpVectorTimesScalar; keep its RGB input.
             if 'VERT' not in file.name:
-                mark_standard_combine(source / file, output / file, tools, 'FRAG' in file.name)
+                standard = mark_standard_combine(data, 'FRAG' in file.name)
+                target = output / file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(standard)
                 result, colour, factor = (1186, 1159, 1183) if 'FRAG' in file.name else (1196, 1169, 1193)
                 instruction = struct.pack('<5I', 5 << 16 | 142, 47, result, colour, factor)
                 one = struct.pack('<4I', 4 << 16 | 43, 35, 144, 0x3f800000)
@@ -135,4 +135,4 @@ def build(source, output, tools):
 
 
 if __name__ == "__main__":
-    build(*(Path(arg) for arg in sys.argv[1:4]))
+    build(*(Path(arg) for arg in sys.argv[1:3]))

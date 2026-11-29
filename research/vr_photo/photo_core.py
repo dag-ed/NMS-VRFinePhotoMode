@@ -21,8 +21,10 @@ class Settings:
             raise ValueError("Photo dimensions exceed the 8192-side / 16 megapixel trial budget")
         self.fov = data["vertical_fov"]
         self.lock = data["lock_first_shot"]
+        self.enable_photo_shortcut = data.get("enable_photo_shortcut", True)
         self.offset = data["local_offset"]
-        if (type(self.lock) is not bool or type(self.fov) not in (int, float)
+        if (type(self.lock) is not bool or type(self.enable_photo_shortcut) is not bool
+                or type(self.fov) not in (int, float)
                 or not 1 <= self.fov <= 150 or not isinstance(self.offset, list) or len(self.offset) != 3
                 or any(type(n) not in (int, float) or not -100 <= n <= 100 for n in self.offset)):
             raise ValueError("Invalid camera setting")

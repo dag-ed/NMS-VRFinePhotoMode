@@ -174,17 +174,17 @@ class StockEffects186686(stock_camera_186686.StockCamera186686):
             self.base_retry = monotonic() + 5
             self.acquire_scene(C.byref(self.base_scene), 8, BASE_THUMBNAIL.encode("ascii"),
                                0, None, C.create_string_buffer(64))
-        if self.shortcut_status == 0 and monotonic() >= self.shortcut_retry:
+        if self.settings.enable_photo_shortcut and self.shortcut_status == 0 and monotonic() >= self.shortcut_retry:
             self.shortcut_retry = monotonic() + 2
             self.shortcut_status = self.shortcut.install_photo_button()
             if self.shortcut_status:
-                log.info("Steam Frame photo shortcut installation status=%d", self.shortcut_status)
+                log.info("SteamVR photo shortcut installation status=%d", self.shortcut_status)
         pushed = self.shortcut_status == 1 and self.shortcut.take_photo_button()
         if pushed:
             state = I()
             if self.allow.value and self.read_field(ui + 0x9A4, state) and state.value == 0:
                 self.open_photo(ui)
-                log.info("Steam Frame hold requested stock photo mode")
+                log.info("SteamVR hold requested stock photo mode")
         if self.eye_ready:
             self.finder.set_visible(self.settings, self.menu_enabled(ui))
 

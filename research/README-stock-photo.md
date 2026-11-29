@@ -1,25 +1,27 @@
-# No Man’s Sky Steam Frame 撮影版
+# No Man’s Sky SteamVR 撮影版
 
 Windows Steam版・内部ビルド186923用です。マルチプレイ設定のオン・オフにかかわらず、VRフォトモードでゲーム内シャッターを使えます。時間停止と再開は非VR版と同じゲーム本体の判定に従います。初期値は2560×1440、垂直画角60度です。
 
 ## 操作
 
 - 徒歩または宇宙船で、Steam Frameの左十字キー下を約0.55秒押し続けるとフォトモードに入ります。短く押して離すとクイックメニューが開きます。左十字キー下をクイックメニューに割り当てた標準配列に対応します。
+- Quest Touchでは左Yを約0.55秒押し続けるとフォトモードに入り、短く押して離すと標準のポーズメニューが開きます。SteamVRがTouchとして認識し、左Yがポーズメニューに割り当てられている場合に有効です。
 - カメラの移動中と設定の編集中は自分の全身モデルを表示し、退出時に通常のVR設定に戻します。
 - 基地コンピューターの「スクリーンショットを撮る」では、基地カメラで決めた構図を16:9の単眼で撮影します。基地プレビューはゲーム標準の640×360で保存されます。既存の基地写真を更新するには基地コンピューターで撮り直してください。
 - Yでメニューを隠すと撮影枠が消え、その状態で撮った写真ではグリフと銀河名も省かれます。メニューや枠は保存写真に入りません。撮影後はゲーム標準のスクリーンショットの保存先で確認できます。
-- `vr_photo/photo_settings.json` の `show_frame` と `include_glyphs` で枠とグリフを個別に無効化できます。次のフォトモード入場時に反映します。`width`、`height`、`vertical_fov` の変更はゲーム再起動後に有効です。
+- `vr_photo/photo_settings.json` の `show_frame` と `include_glyphs` で枠とグリフを個別に無効化できます。次のフォトモード入場時に反映します。`width`、`height`、`vertical_fov` の変更はゲーム再起動後に有効です。長押しを使わない場合は、`enable_photo_shortcut` を `false` にしてゲームを再起動します。
 
 ## Windowsでの導入
 
-1. ZIPを専用フォルダーに展開します。実行環境は64ビットPython 3.11、NMS.py（nmspy）185034.0、pyMHF 0.2.5、cyminhook 0.1.6、Pillow 11.3.0、psutil 5.9.8です。このPCでは既存の撮影MOD用Python環境が使用できます。
-2. ゲームを終了し、展開した `NMSVR_PhotoStockEffects_186686.completed` フォルダーをゲームの `GAMEDATA` 直下にコピーします。すでに同じ版を導入している場合は既存の描画素材を使用します。ランチャーが起動時に素材を照合し、VRプレイ中だけ有効にします。
-3. Steamのゲームのプロパティで、起動オプションに次の形式を指定します。パスは展開先とPython環境に合わせてください。
+1. ゲームを終了し、配布ZIPを専用フォルダーに展開します。Windows用64ビットPython 3.11で、展開先から次を実行します。
 
-   ```text
-   "C:\NMSPhotoEnv\Scripts\pythonw.exe" "C:\NMSPhoto\start_steam_photo.py" %command%
+   ```powershell
+   py -3.11 setup_photo.py
    ```
 
-4. Steam FrameからVRで起動します。起動記録は展開先の `vr_photo/logs` に残ります。このPCで既存の作業フォルダーを使う場合は、その起動オプションのまま次回から修正版が有効です。
+   Steamライブラリを検出できなければ、`--game "D:\SteamLibrary\steamapps\common\No Man's Sky"` のように指定します。
 
-ZIPには描画パイプライン、シェーダー、入力と枠のDLL、現在のゲームから抽出したグリフとフォントが入っています。Python環境とゲーム本体は別途必要です。
+2. セットアップが表示したコマンドを、Steamのゲームプロパティの「起動オプション」に貼り付けます。
+3. SteamVRで起動します。起動記録は展開先の `vr_photo/logs` に残ります。
+
+既存のローカル開発ZIPを使う場合は、準備済みの `NMSVR_PhotoStockEffects_186686.completed` フォルダーをゲームの `GAMEDATA` に置き、撮影用のPython環境で `start_steam_photo.py` を指定します。

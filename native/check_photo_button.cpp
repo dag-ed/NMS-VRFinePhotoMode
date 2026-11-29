@@ -2,6 +2,15 @@
 #include <cassert>
 
 int main() {
+    const auto frame = photo_button_binding("frame_controller");
+    assert(frame && std::strcmp(frame->input_path, "/input/dpad_down") == 0);
+    assert(std::strcmp(frame->on_foot, "/actions/onfootcontrols/in/quick_menu") == 0);
+    const auto quest = photo_button_binding("oculus_touch");
+    assert(quest && std::strcmp(quest->input_path, "/input/y") == 0);
+    assert(std::strcmp(quest->on_foot, "/actions/onfootcontrols/in/pause_menu") == 0);
+    assert(std::strcmp(quest->in_ship, "/actions/shipcontrols/in/pause_menu") == 0);
+    assert(!photo_button_binding("unknown_controller"));
+
     PhotoButton button;
     assert(!button.update(true, 100) && !button.menu);
     assert(!button.update(false, 649) && button.menu && button.changed);

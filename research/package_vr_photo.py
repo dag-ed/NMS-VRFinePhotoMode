@@ -17,7 +17,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chest-armour", action="store_true", help="Build the local VR chest armour trial")
     parser.add_argument("--water-diagnostic", action="store_true", help="Record water data in the VR shutter readback")
+    parser.add_argument("--portable", action="store_true", help="Build a distributable ZIP with local setup")
     args = parser.parse_args()
+    if args.portable:
+        if args.water_diagnostic:
+            parser.error("--portable is for the standard photo mode.")
+        args.chest_armour = True
     if args.water_diagnostic and not args.chest_armour:
         parser.error("--water-diagnostic requires --chest-armour")
     if args.chest_armour:
@@ -25,6 +30,8 @@ def main():
     name += "_multiplayer_photo_effects"
     if args.water_diagnostic:
         name += "_water_diagnostic"
+    if args.portable:
+        name = "NMSVR_FinePhotoMode_Windows"
     output = root / "dist" / (name + ".zip")
     output.parent.mkdir(exist_ok=True)
     files = {Path("README.md"): research / "README-stock-photo.md"}
@@ -49,13 +56,22 @@ def main():
         module = Path("vr_photo/photo_water_diagnostic.py")
         files[module] = research / module
         files[Path("WATER-DIAGNOSTIC.md")] = research / "README-water-diagnostic.md"
-    for filename in ("portals.png", "gamefont.ttf", "japanesefont.ttf", "koreanfont.ttf"):
-        files[Path("vr_photo/assets") / filename] = root / "build/vr-address-assets" / filename
-    for path, digest in trial_assets(STOCK_EFFECTS).items():
-        source = root / "build/stock-effects-mod-186686" / path
-        if sha256(source.read_bytes()).hexdigest() != digest:
-            raise ValueError(f"Drawing asset differs from the launch profile: {source}")
-        files[Path(STOCK_EFFECTS + ".completed") / path] = source
+    if args.portable:
+        files[Path("requirements.txt")] = root / "requirements.txt"
+        for filename in ("OpenVR.txt", "MinHook.txt"):
+            path = Path("licenses") / filename
+            files[path] = root / path
+        for filename in ("setup_photo.py", "photo_environment.py", "build_stock_photo_effects.py",
+                         "build_combine_comparison.py", "prepare_vr_address_assets.py"):
+            files[Path(filename)] = research / filename
+    else:
+        for filename in ("portals.png", "gamefont.ttf", "japanesefont.ttf", "koreanfont.ttf"):
+            files[Path("vr_photo/assets") / filename] = root / "build/vr-address-assets" / filename
+        for path, digest in trial_assets(STOCK_EFFECTS).items():
+            source = root / "build/stock-effects-mod-186686" / path
+            if sha256(source.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Drawing asset differs from the launch profile: {source}")
+            files[Path(STOCK_EFFECTS + ".completed") / path] = source
 
     with TemporaryDirectory(dir=output.parent) as directory:
         if args.water_diagnostic:
@@ -86,13 +102,17 @@ from photo_core import Settings
 from build_sized_photo_pipeline import sized_scene
 settings = Settings(launcher.MOD / 'photo_settings.json')
 assets = root / (launcher.STOCK_EFFECTS + '.completed')
-with sized_scene(assets, settings):
-    scene, = (assets/'PIPELINES').glob('NMSVR_PHOTO_*X*.BIN')
-    expected_water = (root/'water_diagnostic.enabled').is_file()
-    assert (b'PHOTO_WATER_DIAGNOSTIC' in scene.read_bytes()) == expected_water
-assert photo_address.ASSETS.resolve() == (launcher.MOD / 'assets').resolve()
-for label in ('Euclid', 'ユークリッド銀河', '은하'):
-    assert photo_address.address_mask(2560, 1440, '0123456789AB', label)
+if (root/'setup_photo.py').is_file():
+    import setup_photo
+    assert not assets.exists() and not (launcher.MOD/'assets').exists()
+else:
+    assert photo_address.ASSETS.resolve() == (launcher.MOD / 'assets').resolve()
+    with sized_scene(assets, settings):
+        scene, = (assets/'PIPELINES').glob('NMSVR_PHOTO_*X*.BIN')
+        expected_water = (root/'water_diagnostic.enabled').is_file()
+        assert (b'PHOTO_WATER_DIAGNOSTIC' in scene.read_bytes()) == expected_water
+    for label in ('Euclid', 'ユークリッド銀河', '은하'):
+        assert photo_address.address_mask(2560, 1440, '0123456789AB', label)
 PhotoFrame()
 button = ctypes.CDLL(str(launcher.MOD / 'photo_button.dll'))
 assert button.install_photo_button() == 0 and button.take_photo_button() == 0

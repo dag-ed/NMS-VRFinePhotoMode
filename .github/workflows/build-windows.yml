@@ -1,0 +1,31 @@
+name: Build Windows ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-zip:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+          cache: pip
+      - name: Build and verify the ZIP
+        run: python build_release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NMSVR_FinePhotoMode_Windows
+          path: dist/NMSVR_FinePhotoMode_Windows.zip
+          if-no-files-found: error

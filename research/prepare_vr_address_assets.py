@@ -11,9 +11,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("banks", type=Path)
     parser.add_argument("hgpaktool", type=Path)
+    parser.add_argument("--output", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "build/vr-address-assets")
     args = parser.parse_args()
     banks, tool = args.banks.resolve(), args.hgpaktool.resolve()
-    output = Path(__file__).resolve().parents[1] / "build/vr-address-assets"
+    output = args.output.resolve()
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         source = Path(tmp)

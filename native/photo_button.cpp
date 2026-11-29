@@ -1,5 +1,4 @@
-// Split only NMS's Frame left-D-pad quick-menu action, leaving the player's
-// chosen SteamVR binding (including Workshop bindings) intact.
+// Split a verified left-hand menu binding while retaining its short press.
 #include <windows.h>
 #include <openvr.h>
 #include <MinHook.h>
@@ -16,6 +15,7 @@ IVRSystem* system_api{};
 Update original_update{};
 Digital original_digital{};
 VRInputValueHandle_t left{};
+const PhotoButtonBinding* binding_profile{};
 struct Control {
     VRActionHandle_t action{};
     PhotoButton button{};
@@ -27,14 +27,14 @@ std::mutex state_lock;
 ULONGLONG requested{}, last_pump{}, last_update{};
 bool installed{};
 
-bool frame_down_binding(VRActionHandle_t action, VRInputValueHandle_t origin) {
+bool matches_menu_binding(VRActionHandle_t action, VRInputValueHandle_t origin) {
     InputOriginInfo_t source{};
     if (input->GetOriginTrackedDeviceInfo(origin, &source, sizeof source) || source.devicePath != left)
         return false;
     char type[128]{};
     ETrackedPropertyError error{};
     system_api->GetStringTrackedDeviceProperty(source.trackedDeviceIndex, Prop_ControllerType_String, type, sizeof type, &error);
-    if (error || std::strcmp(type, "frame_controller")) return false;
+    if (error || std::strcmp(type, binding_profile->controller)) return false;
     InputBindingInfo_t bindings[16]{};
     uint32_t count{};
     if (input->GetActionBindingInfo(action, bindings, sizeof bindings[0], 16, &count) || count > 16) return false;
@@ -42,7 +42,7 @@ bool frame_down_binding(VRActionHandle_t action, VRInputValueHandle_t origin) {
     for (uint32_t i = 0; i < count; ++i) {
         const auto& binding = bindings[i];
         if (std::strcmp(binding.rchDevicePathName, "/user/hand/left")) continue;
-        if (std::strcmp(binding.rchInputPathName, "/input/dpad_down")
+        if (std::strcmp(binding.rchInputPathName, binding_profile->input_path)
             || std::strcmp(binding.rchModeName, "button") || std::strcmp(binding.rchSlotName, "click")) return false;
         found = true;
     }
@@ -63,7 +63,7 @@ EVRInputError update(IVRInput* caller, VRActiveActionSet_t* sets, uint32_t size,
             if (control.captured) control.button.interrupt();
             continue;
         }
-        if (!control.captured && raw.bState && raw.bChanged && frame_down_binding(control.action, raw.activeOrigin)) {
+        if (!control.captured && raw.bState && raw.bChanged && matches_menu_binding(control.action, raw.activeOrigin)) {
             control.captured = true;
             control.origin = raw.activeOrigin;
         }
@@ -104,14 +104,15 @@ extern "C" __declspec(dllexport) int install_photo_button() {
     vr::EVRInitError error{};
     input = static_cast<vr::IVRInput*>(get(vr::IVRInput_Version, &error));
     system_api = static_cast<vr::IVRSystem*>(get(vr::IVRSystem_Version, &error));
-    if (!input || !system_api || input->GetInputSourceHandle("/user/hand/left", &left)
-        || input->GetActionHandle("/actions/onfootcontrols/in/quick_menu", &controls[0].action)
-        || input->GetActionHandle("/actions/shipcontrols/in/quick_menu", &controls[1].action)) return 0;
+    if (!input || !system_api || input->GetInputSourceHandle("/user/hand/left", &left)) return 0;
     auto hand = system_api->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand);
     char controller[128]{};
     vr::ETrackedPropertyError property{};
     system_api->GetStringTrackedDeviceProperty(hand, vr::Prop_ControllerType_String, controller, sizeof controller, &property);
-    if (property || std::strcmp(controller, "frame_controller")) return 0;
+    binding_profile = property ? nullptr : photo_button_binding(controller);
+    if (!binding_profile
+        || input->GetActionHandle(binding_profile->on_foot, &controls[0].action)
+        || input->GetActionHandle(binding_profile->in_ship, &controls[1].action)) return 0;
     auto init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) return -1;
     // IVRInput_011 slots 4 and 5 are UpdateActionState and GetDigitalActionData.
