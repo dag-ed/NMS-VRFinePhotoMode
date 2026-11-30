@@ -204,6 +204,7 @@ impl Menu {
     fn restart_required(&self, config: PhotoConfig) -> io::Result<bool> {
         Ok(
             config.effective_size(&self.executable)? != self.applied.size
+                || config.enable_vr_chest_armour != self.applied.enable_vr_chest_armour
                 || config.enable_photo_shortcut != self.applied.enable_photo_shortcut,
         )
     }
@@ -285,6 +286,15 @@ impl Menu {
                 c"Save the address and galaxy when the photo menu is visible.",
                 config.options.include_glyphs,
                 saved.options.include_glyphs,
+            )
+        };
+        config.enable_vr_chest_armour = unsafe {
+            self.toggle(
+                builder,
+                c"Show VR chest armour",
+                c"Show your equipped chest plate on your VR body. Requires a game restart.",
+                config.enable_vr_chest_armour,
+                saved.enable_vr_chest_armour,
             )
         };
         config.enable_photo_shortcut = unsafe {
@@ -480,6 +490,15 @@ mod tests {
             assert_eq!(session.vertical_fov, 70.5);
             assert!(!session.options.show_frame);
             assert!(session.options.include_glyphs);
+            assert!(session.enable_vr_chest_armour);
+
+            let mut armour = Draft::new(PhotoConfig::read(&path)?);
+            armour.edited.enable_vr_chest_armour = false;
+            assert!(menu.apply(&armour)?);
+            session.reload_photo_defaults(&path)?;
+            assert!(session.enable_vr_chest_armour);
+            let restarted = Settings::load(&path, &menu.executable, Some(size))?;
+            assert!(!restarted.enable_vr_chest_armour);
 
             let mut draft = Draft::new(PhotoConfig::read(&path)?);
             draft.edited.width = 1920;

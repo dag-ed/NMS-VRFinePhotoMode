@@ -86,6 +86,8 @@ pub(crate) struct PhotoConfig {
     pub vertical_fov: f64,
     #[serde(default = "enabled")]
     pub enable_photo_shortcut: bool,
+    #[serde(default = "enabled")]
+    pub enable_vr_chest_armour: bool,
     #[serde(flatten)]
     pub options: PhotoOptions,
 }
@@ -150,6 +152,7 @@ pub struct Settings {
     pub source: ResolutionSource,
     pub vertical_fov: f32,
     pub enable_photo_shortcut: bool,
+    pub enable_vr_chest_armour: bool,
     pub options: PhotoOptions,
 }
 
@@ -187,6 +190,7 @@ impl Settings {
             source,
             vertical_fov,
             enable_photo_shortcut: raw.enable_photo_shortcut,
+            enable_vr_chest_armour: raw.enable_vr_chest_armour,
             options: raw.options,
         })
     }

@@ -21,6 +21,7 @@ VRで起動し、ゲームの「オプション」から「カメラ」を開き
 - **VR photo resolution** で非VRの保存済み画面サイズ、プリセット、手動指定から選べます。手動指定では **Photo width** と **Photo height** を変更できます。
 - **Photo vertical FOV** で既定の垂直画角、**Show photo frame** で撮影枠、**Include glyphs and galaxy** でグリフと銀河名、**Hold for Photo Mode** で長押しを変更できます。
 - ゲーム標準の「適用」で保存します。撮影解像度または長押しを反映するために再起動が必要な間は、**VR Photo Mode** の見出しの下に案内が表示されます。画角・撮影枠・グリフは次にフォトモードに入ったときに反映されます。
+- **Show VR chest armour** で、自分のVR身体モデルに胸部プレートを表示する補正を切り替えられます。既定はオンです。変更して適用すると、次回のVR起動時に反映されます。
 
 ### 設定ファイルで変更する
 
@@ -31,6 +32,7 @@ SteamでNo Man’s Skyのローカルファイルを開き、`Binaries/NMSVR_Fin
 | `show_frame` | `false` で撮影枠を非表示にします。 | フォトモードを閉じて入り直す |
 | `include_glyphs` | `false` でグリフと銀河名の写し込みをオフにします。 | フォトモードを閉じて入り直す |
 | `enable_photo_shortcut` | `false` で長押しショートカットを無効にします。 | ゲームを再起動 |
+| `enable_vr_chest_armour` | `false` で胸部プレートの表示をゲーム標準に戻します。 | ゲームをVRで再起動 |
 | `vertical_fov` | 入場時の垂直画角を1〜150度で指定します。既定は60度です。横方向の画角は撮影画像の縦横比に従います。 | フォトモードを閉じて入り直す |
 | `resolution_mode` | 配布時の既定値 `"desktop"` は、非VR版で保存した画面サイズを使います。`"custom"` と、この項目がない旧設定では、`width` と `height` を使います。 | ゲームをVRで再起動 |
 | `width`、`height` | 手動指定の寸法です。`"desktop"` で非VR版の設定を読めない場合にも使います。既定の予備値は2560×1440です。各辺は1〜8192、総画素数は16,777,216以下です。 | ゲームをVRで再起動 |
@@ -47,6 +49,7 @@ SteamでNo Man’s Skyのローカルファイルを開き、`Binaries/NMSVR_Fin
   "vertical_fov": 60,
   "show_frame": true,
   "include_glyphs": true,
+  "enable_vr_chest_armour": true,
   "enable_photo_shortcut": true
 }
 ```

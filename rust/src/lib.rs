@@ -81,12 +81,14 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
         }
         // SAFETY: The validated executable is mapped for the lifetime of this process.
         let pause = unsafe { pause::install(image.cast()) };
-        if let Err(error) = unsafe { armour::install(image.cast()) } {
-            debug_error("chest armour unavailable", &error);
-        }
         if let Some(binaries) = executable.parent() {
             let package = binaries.join(installer::PACKAGE);
             let file = package.join(installer::CONFIG);
+            let chest_armour = settings::PhotoConfig::read(&file)
+                .map_or(true, |config| config.enable_vr_chest_armour);
+            if chest_armour && let Err(error) = unsafe { armour::install(image.cast()) } {
+                debug_error("chest armour unavailable", &error);
+            }
             if file.is_file() {
                 let controls = installer::preparation_pending(&package).and_then(|pending| {
                     if pending {
