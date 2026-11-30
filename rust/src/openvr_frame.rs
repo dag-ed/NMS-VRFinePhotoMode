@@ -1,6 +1,7 @@
 use std::{
     ffi::{CStr, c_char, c_void},
     sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -46,6 +47,68 @@ struct Overlay {
     show: unsafe extern "system" fn(u64) -> i32,
     before_raw: [usize; 18],
     raw: unsafe extern "system" fn(u64, *mut c_void, u32, u32, u32) -> i32,
+}
+
+#[repr(C)]
+struct Notifications {
+    create: unsafe extern "system" fn(
+        u64,
+        u64,
+        i32,
+        *const c_char,
+        i32,
+        *const c_void,
+        *mut u32,
+    ) -> i32,
+}
+
+pub(crate) fn notify_photo(message: &CStr) {
+    static NOTICE: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
+    let Ok(mut notice) = NOTICE.try_lock() else {
+        return;
+    };
+    let now = Instant::now();
+    if notice
+        .1
+        .is_some_and(|last| now.duration_since(last) < Duration::from_secs(2))
+    {
+        return;
+    }
+    notice.1 = Some(now);
+    let Some(notifications) = (unsafe { table::<Notifications>(c"FnTable:IVRNotifications_002") })
+    else {
+        return;
+    };
+    if notice.0 == 0 {
+        let Some(overlay) = (unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }) else {
+            return;
+        };
+        let mut handle = 0;
+        if unsafe {
+            (overlay.create)(
+                c"nmsvr.photo.notice".as_ptr(),
+                c"VR Photo Mode".as_ptr(),
+                &mut handle,
+            )
+        } != 0
+        {
+            return;
+        }
+        notice.0 = handle;
+    }
+    let mut id = 0;
+    // A transient application notification also works with the framing guide disabled.
+    unsafe {
+        (notifications.create)(
+            notice.0,
+            0,
+            0,
+            message.as_ptr(),
+            100,
+            std::ptr::null(),
+            &mut id,
+        );
+    }
 }
 
 pub(crate) unsafe fn table<T>(version: &CStr) -> Option<&'static T> {

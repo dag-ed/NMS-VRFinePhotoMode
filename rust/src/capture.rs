@@ -1,9 +1,10 @@
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use half::f16;
 
 use crate::settings::Size;
+
+const SHOT_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Matches a game's queued render command to one shutter invocation.
 pub struct DispatchTicket {
@@ -16,7 +17,7 @@ pub struct DispatchTicket {
 impl DispatchTicket {
     pub fn new(now: Instant) -> Self {
         Self {
-            expires_at: now + Duration::from_secs(8),
+            expires_at: now + SHOT_TIMEOUT,
             submitted: None,
             early: Vec::new(),
             claimed: false,
@@ -64,29 +65,43 @@ impl DispatchTicket {
     }
 }
 
-/// Readback can happen after another shot or after the user closes photo mode.
-pub struct PendingReadbacks<T>(VecDeque<(usize, T)>);
-
-impl<T> Default for PendingReadbacks<T> {
-    fn default() -> Self {
-        Self(VecDeque::new())
-    }
+/// The game reuses its photo texture, so only one accepted shutter can own it.
+pub struct PendingReadback<T> {
+    pub scene: usize,
+    pub texture: usize,
+    pub effects: T,
+    expires_at: Instant,
 }
 
-impl<T> PendingReadbacks<T> {
-    pub fn record(&mut self, texture: usize, effects: Option<T>) {
-        self.take(texture);
-        if let Some(effects) = effects {
-            if self.0.len() >= 64 {
-                self.0.pop_front();
-            }
-            self.0.push_back((texture, effects));
+impl<T> PendingReadback<T> {
+    pub fn reserve(
+        slot: &mut Option<Self>,
+        now: Instant,
+        scene: usize,
+        texture: usize,
+        effects: T,
+    ) -> bool {
+        if slot
+            .as_ref()
+            .is_some_and(|shot| shot.scene == scene && now < shot.expires_at)
+        {
+            return false;
         }
+        *slot = Some(Self {
+            scene,
+            texture,
+            effects,
+            expires_at: now + SHOT_TIMEOUT,
+        });
+        true
     }
 
-    pub fn take(&mut self, texture: usize) -> Option<T> {
-        let index = self.0.iter().position(|entry| entry.0 == texture)?;
-        self.0.remove(index).map(|(_, effects)| effects)
+    pub fn take(slot: &mut Option<Self>, now: Instant, texture: usize) -> Option<T> {
+        if slot.as_ref()?.texture != texture {
+            return None;
+        }
+        let shot = slot.take()?;
+        (now < shot.expires_at).then_some(shot.effects)
     }
 }
 
@@ -242,18 +257,43 @@ mod tests {
     }
 
     #[test]
-    fn saved_glyphs_stay_with_the_texture_and_reuse_clears_stale_data() {
-        let mut addresses = PendingReadbacks::default();
-        addresses.record(1, Some("previous shutter"));
-        addresses.record(2, Some("next shutter"));
-        assert_eq!(addresses.take(1), Some("previous shutter"));
-        addresses.record(2, None);
-        assert_eq!(addresses.take(2), None);
-        for texture in 1..=65 {
-            addresses.record(texture, Some("more shots"));
-        }
-        assert!(addresses.take(1).is_none());
-        assert_eq!(addresses.take(65), Some("more shots"));
+    fn readback_cannot_be_replaced_by_another_shutter_before_it_finishes() {
+        let now = Instant::now();
+        let mut slot = None;
+        assert!(PendingReadback::reserve(
+            &mut slot,
+            now,
+            1,
+            2,
+            Some("address")
+        ));
+        assert!(!PendingReadback::reserve(&mut slot, now, 1, 2, None));
+        assert_eq!(PendingReadback::take(&mut slot, now, 3), None);
+        assert_eq!(
+            PendingReadback::take(&mut slot, now, 2),
+            Some(Some("address"))
+        );
+        assert!(PendingReadback::reserve(&mut slot, now, 1, 2, None));
+        assert_eq!(PendingReadback::take(&mut slot, now, 2), Some(None));
+        assert!(PendingReadback::reserve(
+            &mut slot,
+            now,
+            1,
+            2,
+            Some("aborted")
+        ));
+        let later = now + SHOT_TIMEOUT;
+        assert!(PendingReadback::reserve(
+            &mut slot,
+            later,
+            1,
+            2,
+            Some("new shot")
+        ));
+        assert_eq!(
+            PendingReadback::take(&mut slot, later, 2),
+            Some(Some("new shot"))
+        );
     }
 
     #[test]
