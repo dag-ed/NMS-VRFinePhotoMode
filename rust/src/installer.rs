@@ -147,7 +147,6 @@ pub fn install(folder: &Path) -> io::Result<()> {
             "Extract the complete package into the game's Binaries directory",
         ));
     }
-    let dll = read_packaged_proxy(&package)?;
     if game_running()? {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
@@ -173,16 +172,15 @@ pub fn install(folder: &Path) -> io::Result<()> {
     // during recovery and publication, including a first install without a proxy.
     game_build::verify_contents(&mut game_image)?;
     let journal = package.join(JOURNAL);
-    Transaction {
+    let transaction = Transaction {
         journal: &journal,
         targets: &targets,
-    }
-    .recover()?;
-    Transaction {
+    };
+    let resize = Transaction {
         journal: &package.join(RESIZE_JOURNAL),
         targets: &[&renderer.join(PHOTO_RESOURCE), &dimensions, &receipt_path],
-    }
-    .recover()?;
+    };
+    let dll = recover_and_read_proxy(&package, &transaction, &resize)?;
 
     let receipt = match fs::read(&receipt_path) {
         Ok(bytes) => Some(serde_json::from_slice::<Receipt>(&bytes).map_err(io::Error::other)?),
@@ -226,10 +224,6 @@ pub fn install(folder: &Path) -> io::Result<()> {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
     fs::create_dir_all(&mods)?;
-    let transaction = Transaction {
-        journal: &journal,
-        targets: &targets,
-    };
     transaction.run(|transaction| {
         fs::create_dir(transaction.staged(0))?;
         fs::create_dir(transaction.staged(1))?;
@@ -258,6 +252,16 @@ pub fn install(folder: &Path) -> io::Result<()> {
         settings.source,
     );
     Ok(())
+}
+
+fn recover_and_read_proxy(
+    package: &Path,
+    setup: &Transaction<'_>,
+    resize: &Transaction<'_>,
+) -> io::Result<Vec<u8>> {
+    setup.recover()?;
+    resize.recover()?;
+    read_packaged_proxy(package)
 }
 
 fn read_packaged_proxy(package: &Path) -> io::Result<Vec<u8>> {
@@ -496,29 +500,51 @@ mod tests {
     }
 
     #[test]
-    fn broken_package_leaves_the_existing_proxy_and_receipt_in_place() -> io::Result<()> {
+    fn broken_package_still_recovers_the_existing_proxy_and_receipt() -> io::Result<()> {
         let root =
             std::env::temp_dir().join(format!("nmsvr-broken-package-{}", std::process::id()));
         let binaries = root.join("Binaries");
         let package = binaries.join(PACKAGE);
         fs::create_dir_all(&package)?;
-        fs::write(binaries.join(PROXY), b"existing proxy")?;
-        fs::write(package.join(RECEIPT), b"existing receipt")?;
+        let proxy = binaries.join(PROXY);
+        let receipt = package.join(RECEIPT);
+        fs::write(&proxy, b"existing proxy")?;
+        fs::write(&receipt, b"existing receipt")?;
         fs::write(package.join("photo-proxy.dll"), b"MZ")?;
         fs::write(
             package.join("photo-proxy.sha256"),
             sha256(b"MZvalid package"),
         )?;
-        let result = install(&package);
-        let proxy = fs::read(binaries.join(PROXY));
-        let receipt = fs::read(package.join(RECEIPT));
-        let setup_started = package.join("setup.lock").exists();
+        let journal = package.join(JOURNAL);
+        let setup = Transaction {
+            journal: &journal,
+            targets: &[&proxy, &receipt],
+        };
+        let resize = Transaction {
+            journal: &package.join(RESIZE_JOURNAL),
+            targets: &[],
+        };
+        let no_pending = recover_and_read_proxy(&package, &setup, &resize);
+        assert_eq!(no_pending.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&proxy)?, b"existing proxy");
+        assert_eq!(fs::read(&receipt)?, b"existing receipt");
+
+        fs::create_dir(&journal)?;
+        setup.mark(OWNED)?;
+        fs::write(setup.staged(0), b"replacement proxy")?;
+        fs::write(setup.staged(1), b"replacement receipt")?;
+        setup.mark(READY)?;
+        fs::rename(&proxy, setup.backup(0))?;
+        let result = recover_and_read_proxy(&package, &setup, &resize);
+        let proxy = fs::read(&proxy);
+        let receipt = fs::read(&receipt);
+        let removed_journal = !journal.exists();
         fs::remove_dir_all(&root)?;
 
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(proxy?, b"existing proxy");
         assert_eq!(receipt?, b"existing receipt");
-        assert!(!setup_started);
+        assert!(removed_journal);
         Ok(())
     }
 

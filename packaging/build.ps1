@@ -76,9 +76,20 @@ try {
         foreach ($file in 'photo-proxy.dll','photo-proxy.sha256','SetupPhoto.exe','Install.cmd','README.md','Photo-Settings.md','vr_photo/photo_settings.json','LICENSE') {
             if (!$archive.GetEntry("$name/$file")) { throw "ZIP entry missing: $file" }
         }
+        $checksumReader = [System.IO.StreamReader]::new(
+            $archive.GetEntry("$name/photo-proxy.sha256").Open(), [System.Text.UTF8Encoding]::new($false, $true), $false
+        )
+        try {
+            $archivedHash = $checksumReader.ReadToEnd().Trim()
+            if ($archivedHash -ne $proxyHash) {
+                throw 'The packaged checksum does not match the built DLL.'
+            }
+        } finally {
+            $checksumReader.Dispose()
+        }
         $proxyEntry = $archive.GetEntry("$name/photo-proxy.dll").Open()
         try {
-            if ((Get-FileHash -InputStream $proxyEntry -Algorithm SHA256).Hash -ne $proxyHash) {
+            if ((Get-FileHash -InputStream $proxyEntry -Algorithm SHA256).Hash -ne $archivedHash) {
                 throw 'The packaged DLL does not match its SHA-256 checksum.'
             }
         } finally {
