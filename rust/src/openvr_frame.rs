@@ -62,7 +62,7 @@ struct Notifications {
     ) -> i32,
 }
 
-pub(crate) fn notify_photo_loading() {
+pub(crate) fn notify_photo(message: &CStr) {
     static NOTICE: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
     let Ok(mut notice) = NOTICE.try_lock() else {
         return;
@@ -103,7 +103,7 @@ pub(crate) fn notify_photo_loading() {
             notice.0,
             0,
             0,
-            c"Photo renderer is not ready. Try again or check the installation.".as_ptr(),
+            message.as_ptr(),
             100,
             std::ptr::null(),
             &mut id,

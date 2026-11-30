@@ -13,7 +13,7 @@ use std::{
 use crate::{
     address::{AddressArt, Stamp},
     caller::with_caller,
-    capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
+    capture::{DispatchTicket, PendingReadback, Pose, apply_vignette, portal_glyphs},
     hooks::{self, Hook},
     memory, openvr_frame,
     optics::{DOF_VARIABLE, FLARE_VARIABLE},
@@ -92,7 +92,7 @@ struct Capture {
 struct State {
     next_shot: u64,
     trace: Option<Trace>,
-    readbacks: PendingReadbacks<PhotoEffects>,
+    readback: Option<PendingReadback<PhotoEffects>>,
     stage: PhotoStage,
     executing: bool,
 }
@@ -112,7 +112,6 @@ struct Trace {
     id: u64,
     context: usize,
     scene: usize,
-    target: u32,
     texture: usize,
     source: u32,
     stage: Stage,
@@ -244,8 +243,7 @@ pub(crate) fn exit() {
         return;
     };
     if let Ok(mut state) = capture.state.lock() {
-        state.trace = None;
-        // GPU readbacks can still complete after exit.
+        // The queued render and readback for an accepted shutter survive exit.
         if !state.executing {
             let _ = state.stage.restore(&mut capture.engine.clone());
         }
@@ -283,16 +281,24 @@ extern "system" fn allocate(
 
 extern "system" fn shutter(ui: usize) {
     let original: Shutter = unsafe { std::mem::transmute(SHUTTER.load(Ordering::Acquire)) };
-    if let Some(capture) = CAPTURE.get() {
-        if photo_ui::game()
-            .and_then(|game| game.scene().map(|scene| (game, scene)))
-            .is_some_and(|(game, scene)| ui == scene + PHOTO_UI && game.photo_active(scene, true))
-            && !u32_at(ui + 0x74).is_some_and(|source| capture.ready_photo(source).is_some())
-        {
-            openvr_frame::notify_photo_loading();
+    if let Some(capture) = CAPTURE.get()
+        && let Some(game) = photo_ui::game()
+        && let Some(scene) = game.scene()
+        && ui == scene + PHOTO_UI
+        && game.photo_active(scene, true)
+    {
+        if !u32_at(ui + 0x74).is_some_and(|source| capture.ready_photo(source).is_some()) {
+            openvr_frame::notify_photo(
+                c"Photo renderer is not ready. Try again or check the installation.",
+            );
             return;
         }
-        capture.record_effects(ui);
+        if !capture.reserve_shutter(game, scene, ui) {
+            openvr_frame::notify_photo(
+                c"Still processing the previous photo. Try again in a moment.",
+            );
+            return;
+        }
     }
     unsafe { original(ui) };
 }
@@ -499,7 +505,6 @@ impl Capture {
             id,
             context: view.context,
             scene,
-            target: view.target,
             source: view.pipeline,
             texture: unsafe { (self.engine.resolve)(view.target, 0) },
             stage,
@@ -663,9 +668,8 @@ impl Capture {
             && trace.ticket.can_match(now)
             && let Some(address) = command.checked_add(8)
             && let Ok(bytes) = memory::read::<8>(address as *const u8)
+            && photo_ui::game().and_then(|game| game.scene()) == Some(trace.scene)
             && trace.ticket.claim(now, u64::from_le_bytes(bytes), false)
-            && photo_ui::game().is_some_and(|game| game.photo_active(trace.scene, false))
-            && matches_target(trace.scene + PHOTO_UI + 0x70, trace.target, trace.source)
         {
             let (source, stage) = (trace.source, trace.stage);
             if source != stage.pipeline {
@@ -699,7 +703,6 @@ extern "system" fn readback(
         && caller.checked_sub(capture.base) == Some(READBACK_RETURN)
         && (level, layer, flag) == (0, 0, 0)
         && texture != 0
-        && data != 0
     {
         // This stock caller allocates the buffer from the texture format and
         // dimensions, then synchronously reads mip 0, layer 0 before encoding.
@@ -709,42 +712,32 @@ extern "system" fn readback(
 }
 
 impl Capture {
-    fn record_effects(&self, ui: usize) {
-        let Some(game) = photo_ui::game() else {
-            return;
-        };
-        let Some(scene) = game.scene().filter(|scene| ui == scene + PHOTO_UI) else {
-            return;
-        };
+    fn reserve_shutter(&self, game: &photo_ui::Game, scene: usize, ui: usize) -> bool {
         let Some(target) = u32_at(ui + 0x70).filter(|target| *target != 0) else {
-            return;
+            return false;
         };
         let texture = unsafe { (self.engine.resolve)(target, 0) };
         if texture == 0 {
-            return;
+            return false;
         }
-        let effects = game
-            .photo_active(scene, true)
-            .then(|| {
-                let address = if self.art.is_some()
-                    && game.menu_visible(ui)
-                    && game
-                        .camera()
-                        .is_some_and(|(settings, _)| settings.options.include_glyphs)
-                {
-                    self.address(scene)
-                } else {
-                    None
-                };
-                PhotoEffects {
-                    address,
-                    vignette: game.vignette_percent(ui).unwrap_or(0),
-                }
-            })
-            .filter(|effects| effects.address.is_some() || effects.vignette != 0);
-        if let Ok(mut state) = self.state.lock() {
-            state.readbacks.record(texture, effects);
-        }
+        let address = if self.art.is_some()
+            && game.menu_visible(ui)
+            && game
+                .camera()
+                .is_some_and(|(settings, _)| settings.options.include_glyphs)
+        {
+            self.address(scene)
+        } else {
+            None
+        };
+        let effects = PhotoEffects {
+            address,
+            vignette: game.vignette_percent(ui).unwrap_or(0),
+        };
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        PendingReadback::reserve(&mut state.readback, Instant::now(), scene, texture, effects)
     }
 
     /// Only called from the verified stock save window, which owns the readback.
@@ -760,12 +753,15 @@ impl Capture {
             state.trace = None;
             self.refresh_dispatch_work(&state, Instant::now());
         }
-        let effects = state.readbacks.take(texture);
+        let effects = PendingReadback::take(&mut state.readback, Instant::now(), texture);
         drop(state);
         let Some(effects) = effects else {
             return;
         };
-        if texture.checked_add(0x18).is_none() {
+        if data == 0
+            || (effects.address.is_none() && effects.vignette == 0)
+            || texture.checked_add(0x18).is_none()
+        {
             return;
         }
         let Ok(fields) = memory::read::<0x18>(texture as *const u8) else {
@@ -1025,13 +1021,20 @@ mod tests {
         texture[0x10..0x14].copy_from_slice(&size.width().to_le_bytes());
         texture[0x14..0x18].copy_from_slice(&size.height().to_le_bytes());
         let target = texture.as_ptr() as usize;
-        capture.state.lock().unwrap().readbacks.record(
-            target,
-            Some(PhotoEffects {
-                address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
-                vignette: 0,
-            }),
-        );
+        let record = |vignette| {
+            let mut state = capture.state.lock().unwrap();
+            assert!(PendingReadback::reserve(
+                &mut state.readback,
+                Instant::now(),
+                1,
+                target,
+                PhotoEffects {
+                    address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
+                    vignette,
+                }
+            ));
+        };
+        record(0);
         exit();
         let mut pixels = vec![0u8; size.width() as usize * size.height() as usize * 8];
         let data = pixels.as_mut_ptr() as usize;
@@ -1057,13 +1060,7 @@ mod tests {
         unsafe { capture.complete(target, data) };
         assert!(pixels.iter().all(|&byte| byte == 0));
 
-        capture.state.lock().unwrap().readbacks.record(
-            target,
-            Some(PhotoEffects {
-                address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
-                vignette: 100,
-            }),
-        );
+        record(100);
         // An inaccessible readback address skips the overlay without an access violation.
         unsafe { capture.complete(target, 1) };
 
@@ -1071,13 +1068,7 @@ mod tests {
         for chunk in pixels.as_chunks_mut::<8>().0 {
             *chunk = pixel;
         }
-        capture.state.lock().unwrap().readbacks.record(
-            target,
-            Some(PhotoEffects {
-                address: Some(("0123456789AB".into(), "ユークリッド銀河".into())),
-                vignette: 75,
-            }),
-        );
+        record(75);
         let mut expected = pixels.clone();
         apply_vignette(&mut expected, size, 75);
         assert!(capture.art.as_ref().unwrap().stamp(
