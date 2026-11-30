@@ -2,7 +2,7 @@ use std::{
     env, fs, io,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU32, Ordering},
 };
 use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 use xinput9_1_0::{
@@ -83,10 +83,10 @@ fn publish_assets(output: &Path, assets: Vec<Asset>) -> io::Result<()> {
         ));
     }
 
-    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    static NEXT_STAGE: AtomicU32 = AtomicU32::new(0);
     let staging = loop {
         let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-        let candidate = format!(".nmsvr-render-{}-{sequence}", std::process::id());
+        let candidate = staging_name(sequence);
         if name.eq_ignore_ascii_case(std::ffi::OsStr::new(&candidate)) {
             continue;
         }
@@ -118,6 +118,12 @@ fn publish_assets(output: &Path, assets: Vec<Asset>) -> io::Result<()> {
     Ok(())
 }
 
+fn staging_name(sequence: u32) -> String {
+    // Use an 8.3 name so Windows cannot expose the staging directory under a
+    // separate short alias that matches the requested output.
+    format!("{:08X}.NVR", std::process::id().wrapping_add(sequence))
+}
+
 fn publish_directory(staging: &Path, output: &Path) -> io::Result<()> {
     let staging: Vec<_> = staging.as_os_str().encode_wide().chain([0]).collect();
     let output: Vec<_> = output.as_os_str().encode_wide().chain([0]).collect();
@@ -137,6 +143,21 @@ mod tests {
         Asset {
             path: path.into(),
             content: content.to_vec(),
+        }
+    }
+
+    #[test]
+    fn staging_names_fit_in_windows_short_names() {
+        for sequence in [0, 1, u32::MAX] {
+            let name = staging_name(sequence);
+            let (stem, extension) = name.split_once('.').unwrap();
+            assert!((1..=8).contains(&stem.len()));
+            assert!((1..=3).contains(&extension.len()));
+            assert!(
+                stem.bytes()
+                    .chain(extension.bytes())
+                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            );
         }
     }
 
