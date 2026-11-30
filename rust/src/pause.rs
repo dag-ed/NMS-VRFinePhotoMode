@@ -1,6 +1,4 @@
-use std::fs::File;
 use std::io;
-use std::path::Path;
 use std::ptr;
 
 use sha2::{Digest, Sha256};
@@ -8,10 +6,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_WRITECOPY, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-const BUILD_186923: [u8; 32] = [
-    0x96, 0x6b, 0xad, 0x4d, 0x8a, 0x66, 0x5d, 0xd6, 0x5a, 0x59, 0x3c, 0x5e, 0x55, 0xf0, 0xa8, 0xe8,
-    0xb5, 0x02, 0x9f, 0xfa, 0xae, 0x17, 0x6f, 0x01, 0x6c, 0x4b, 0x28, 0x3a, 0x46, 0x63, 0x00, 0x75,
-];
 const DECISION: usize = 0x98D904;
 const DECISION_SIZE: usize = 0xC8;
 const STOCK_DIGEST: [u8; 32] = [
@@ -20,15 +14,6 @@ const STOCK_DIGEST: [u8; 32] = [
 ];
 const VR_SKIP_DISTANCE: usize = 0x98D999 - DECISION;
 const STOCK_DISTANCE: u8 = 0x32;
-
-pub(crate) fn verify_build(path: &Path) -> io::Result<()> {
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    if hash.finalize()[..] != BUILD_186923 {
-        return Err(io::Error::other("Unsupported No Man's Sky executable"));
-    }
-    Ok(())
-}
 
 fn read_decision(image: *mut u8) -> io::Result<[u8; DECISION_SIZE]> {
     crate::memory::read(image.wrapping_add(DECISION))
@@ -126,7 +111,7 @@ mod tests {
 
         let executable = std::env::var_os("NMSVR_TEST_EXE").expect("path to the installed game");
         let output = std::env::var_os("NMSVR_PAUSE_DECISION_OUT").expect("local output path");
-        verify_build(Path::new(&executable)).unwrap();
+        crate::game_build::verify(std::path::Path::new(&executable)).unwrap();
         let path: Vec<u16> = executable.encode_wide().chain(Some(0)).collect();
         // Map the PE into the test process without running the game or resolving imports.
         let image = TestImage(unsafe {

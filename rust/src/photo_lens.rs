@@ -11,16 +11,7 @@ use crate::{
     settings::PHOTO_FOV_RANGE,
 };
 
-const GROUPS: usize = 0x980;
-const ALLOCATE: usize = 0x2c928d0;
-const EMPTY_STRING: usize = 0x4b11fb0;
-const CONSTRUCT_FLOAT: usize = 0x9bd590;
-const FLOAT_VTABLE: usize = 0x4b587e0;
-const REFRESH_FLOAT: usize = 0x9bd560;
-const APPEND_OPTION: usize = 0x9bd9e0;
-const GROW_GROUPS: usize = 0x9bfd30;
-const GROUP_CONSTRUCTOR_VTABLE: usize = 0x4b57d60;
-const LENS_KEY: usize = 0x4b597e8;
+use crate::game_build::edition_186923::photo_lens::*;
 
 static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
 static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];

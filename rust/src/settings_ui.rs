@@ -7,6 +7,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -17,10 +18,8 @@ use crate::{
     settings::{PhotoConfig, ResolutionMode, Settings},
 };
 
-const CAMERA_FOOTER_RETURN: usize = 0x6f49b2;
-const OPTIONS_FOOTER: usize = 0x1bd080;
-const STANDARD_FRONTEND: usize = 8;
-const OPTIONS_CHANGED: usize = 0x10;
+use crate::game_build::edition_186923::settings_ui::*;
+
 const RESTART_TITLE: &CStr = c"UI_POPUP_RESTART_TITLE";
 const SAVE_ERROR: &CStr = c"Could not save VR photo settings";
 
@@ -114,7 +113,40 @@ struct Menu {
     applied: Settings,
     defaults: PhotoConfig,
     title: CString,
-    draft: Mutex<Option<Draft>>,
+    draft: Mutex<DraftState>,
+}
+
+#[derive(Default)]
+enum DraftState {
+    #[default]
+    Empty,
+    Unreadable {
+        retry_at: Instant,
+    },
+    Editing(Draft),
+}
+
+impl DraftState {
+    fn get_or_load(
+        &mut self,
+        now: Instant,
+        load: impl FnOnce() -> io::Result<Draft>,
+    ) -> Option<&mut Draft> {
+        if matches!(self, Self::Empty)
+            || matches!(self, Self::Unreadable { retry_at } if now >= *retry_at)
+        {
+            *self = match load() {
+                Ok(draft) => Self::Editing(draft),
+                Err(_) => Self::Unreadable {
+                    retry_at: now + Duration::from_secs(2),
+                },
+            };
+        }
+        match self {
+            Self::Editing(draft) => Some(draft),
+            _ => None,
+        }
+    }
 }
 
 static MENU: OnceLock<Menu> = OnceLock::new();
@@ -156,15 +188,13 @@ extern "system" fn footer(
     let Ok(mut editing) = menu.draft.try_lock() else {
         return stock(native_dirty);
     };
-    if editing.is_none() {
-        let Ok(config) = PhotoConfig::read(&menu.path) else {
-            return stock(native_dirty);
-        };
+    let draft = editing.get_or_load(Instant::now(), || {
+        let config = PhotoConfig::read(&menu.path)?;
         let mut draft = Draft::new(config);
         draft.restart_required = menu.restart_required(config).unwrap_or(false);
-        *editing = Some(draft);
-    }
-    let Some(draft) = editing.as_mut() else {
+        Ok(draft)
+    });
+    let Some(draft) = draft else {
         return stock(native_dirty);
     };
     // SAFETY: Only the build-checked Camera page call supplies this stock builder.
@@ -195,7 +225,7 @@ extern "system" fn footer(
                 }
             }
         }
-        2 => *editing = None,
+        2 => *editing = DraftState::Empty,
         _ => {}
     }
     result
@@ -220,7 +250,7 @@ impl Menu {
     }
 
     unsafe fn draw(&self, builder: Builder, draft: &mut Draft) {
-        let section: Section = unsafe { std::mem::transmute(self.base + 0x1b9a90) };
+        let section: Section = unsafe { std::mem::transmute(self.base + SETTINGS_SECTION) };
         unsafe { section(builder, self.title.as_ptr(), 0) };
         if draft.restart_required {
             unsafe { section(builder, RESTART_TITLE.as_ptr(), 0) };
@@ -363,9 +393,9 @@ impl Menu {
         (current, previous): (i32, i32),
         choices: impl IntoIterator<Item = (i32, &'static CStr)>,
     ) -> i32 {
-        let begin: BeginList = unsafe { std::mem::transmute(self.base + 0x1baec0) };
-        let item: ListItem = unsafe { std::mem::transmute(self.base + 0x1bafe0) };
-        let end: EndList = unsafe { std::mem::transmute(self.base + 0x1bb090) };
+        let begin: BeginList = unsafe { std::mem::transmute(self.base + LIST_BEGIN) };
+        let item: ListItem = unsafe { std::mem::transmute(self.base + LIST_ITEM) };
+        let end: EndList = unsafe { std::mem::transmute(self.base + LIST_END) };
         let cycle_layout = 0;
         unsafe {
             begin(
@@ -392,7 +422,7 @@ impl Menu {
         max: f32,
         suffix: &CStr,
     ) -> f32 {
-        let slider: Slider = unsafe { std::mem::transmute(self.base + 0x1ba290) };
+        let slider: Slider = unsafe { std::mem::transmute(self.base + SLIDER) };
         let format = SliderFormat {
             step: 1.0,
             multiplier: 1.0,
@@ -426,7 +456,7 @@ impl Menu {
         current: bool,
         saved: bool,
     ) -> bool {
-        let toggle: Toggle = unsafe { std::mem::transmute(self.base + 0x1b9e20) };
+        let toggle: Toggle = unsafe { std::mem::transmute(self.base + TOGGLE) };
         let values = [c"UI_ENABLED".as_ptr(), c"UI_DISABLED".as_ptr()];
         unsafe {
             toggle(
@@ -473,7 +503,7 @@ pub(crate) unsafe fn install(
         applied,
         defaults,
         title,
-        draft: Mutex::new(None),
+        draft: Mutex::new(DraftState::default()),
     };
     let _ = MENU.set(menu);
     Ok(())
@@ -484,6 +514,33 @@ mod tests {
     use super::*;
     use crate::settings::Size;
     use std::fs;
+
+    #[test]
+    fn unreadable_settings_are_not_retried_each_frame() {
+        let mut state = DraftState::default();
+        let now = Instant::now();
+        let mut reads = 0;
+        let mut fail = || {
+            reads += 1;
+            Err(io::Error::other("unreadable"))
+        };
+        assert!(state.get_or_load(now, &mut fail).is_none());
+        for frame in 1..=30 {
+            assert!(
+                state
+                    .get_or_load(now + Duration::from_millis(frame * 16), &mut fail)
+                    .is_none()
+            );
+        }
+        assert_eq!(reads, 1);
+        let config =
+            serde_json::from_str(include_str!("../../packaging/photo_settings.json")).unwrap();
+        assert!(
+            state
+                .get_or_load(now + Duration::from_secs(2), || Ok(Draft::new(config)))
+                .is_some()
+        );
+    }
 
     #[test]
     fn keeps_custom_selected_when_the_dimensions_match_a_preset() {
@@ -524,7 +581,7 @@ mod tests {
                 applied,
                 defaults: initial,
                 title: CString::default(),
-                draft: Mutex::new(None),
+                draft: Mutex::new(DraftState::default()),
             };
             let mut session = applied;
             assert_eq!(
