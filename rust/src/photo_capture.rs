@@ -13,7 +13,7 @@ use std::{
 use crate::{
     address::{AddressArt, Stamp},
     caller::with_caller,
-    capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
+    capture::{DispatchTicket, PendingReadbacks, Pose, Vignette, portal_glyphs},
     hooks::{self, Hook},
     memory,
     optics::{DOF_VARIABLE, FLARE_VARIABLE},
@@ -800,9 +800,11 @@ impl Capture {
 
     /// Uses the same owned readback window as the glyph overlay.
     unsafe fn finish_vignette(&self, data: usize, percent: u8, stamp: Option<&Stamp>) -> bool {
+        const SCRATCH_MAX: usize = 1024 * 1024;
         let width = self.size.width() as usize;
         let height = self.size.height() as usize;
-        let length = width * height * 8;
+        let stride = width * 8;
+        let length = height * stride;
         if data.checked_add(length).is_none() {
             return false;
         }
@@ -815,21 +817,44 @@ impl Capture {
         if !matches!(u16::from_le_bytes(marker), 0x3400 | 0x3800) {
             return false;
         }
-        let mut pixels = Vec::new();
-        if pixels.try_reserve_exact(length).is_err() {
+        let strip_rows = height.min((SCRATCH_MAX / stride).max(1));
+        let strip_bytes = strip_rows * stride;
+        let mut scratch = Vec::new();
+        if scratch.try_reserve_exact(strip_bytes).is_err() {
             return false;
         }
-        pixels.resize(length, 0);
-        if memory::read_into(data, &mut pixels).is_err() {
-            return false;
-        }
-        apply_vignette(&mut pixels, self.size, percent);
-        if let Some(stamp) = stamp {
-            for (y, (offset, length)) in stamp.rows().enumerate() {
-                stamp.blend_row(y as u32, &mut pixels[offset..offset + length]);
+        scratch.resize(strip_bytes, 0);
+        let vignette = Vignette::new(self.size, percent);
+        let mut overlay_rows = stamp
+            .into_iter()
+            .flat_map(Stamp::rows)
+            .enumerate()
+            .peekable();
+        for start in (0..length).step_by(strip_bytes) {
+            let end = (start + strip_bytes).min(length);
+            let pixels = &mut scratch[..end - start];
+            if memory::read_into(data + start, pixels).is_err() {
+                return start != 0;
+            }
+            vignette.apply_rows(start / stride, pixels);
+            if let Some(stamp) = stamp {
+                while overlay_rows
+                    .peek()
+                    .is_some_and(|&(_, (offset, _))| offset < end)
+                {
+                    let (y, (offset, length)) = overlay_rows.next().unwrap();
+                    stamp.blend_row(
+                        y as u32,
+                        &mut pixels[offset - start..offset - start + length],
+                    );
+                }
+            }
+            if unsafe { memory::write(data + start, pixels) }.is_err() {
+                // The write may have partially succeeded. Do not stamp the same pixels twice.
+                return true;
             }
         }
-        unsafe { memory::write(data, &pixels) }.is_ok()
+        true
     }
 
     fn address(&self, scene: usize) -> Option<(String, String)> {
@@ -967,6 +992,7 @@ pub(crate) unsafe fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::apply_vignette;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 

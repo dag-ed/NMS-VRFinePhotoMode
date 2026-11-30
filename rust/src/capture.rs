@@ -90,34 +90,53 @@ impl<T> PendingReadbacks<T> {
     }
 }
 
-pub(crate) fn apply_vignette(pixels: &mut [u8], size: Size, percent: u8) {
-    if percent == 0 {
-        return;
+fn squared_axis(position: usize, length: usize) -> f32 {
+    let distance = (2 * position).abs_diff(length - 1) as f32 / length as f32;
+    0.5 * distance * distance
+}
+
+pub(crate) struct Vignette {
+    x_squared: Vec<f32>,
+    height: usize,
+    strength: f32,
+}
+
+impl Vignette {
+    pub(crate) fn new(size: Size, percent: u8) -> Self {
+        let width = size.width() as usize;
+        Self {
+            x_squared: (0..width).map(|x| squared_axis(x, width)).collect(),
+            height: size.height() as usize,
+            strength: f32::from(percent.min(100)) / 100.0,
+        }
     }
-    let width = size.width() as usize;
-    let height = size.height() as usize;
-    let strength = f32::from(percent.min(100)) / 100.0;
-    let squared_axis = |position: usize, length: usize| {
-        let distance = (2 * position).abs_diff(length - 1) as f32 / length as f32;
-        0.5 * distance * distance
-    };
-    let x_squared: Vec<_> = (0..width).map(|x| squared_axis(x, width)).collect();
-    for (y, row) in pixels.chunks_exact_mut(width * 8).enumerate() {
-        let y_squared = squared_axis(y, height);
-        for (&x_squared, pixel) in x_squared.iter().zip(row.as_chunks_mut::<8>().0) {
-            // Leave the centre flat and fade toward all four corners in the
-            // saved image, where the squared radius is closest to one.
-            let t = (x_squared + y_squared - 0.25) * (4.0 / 3.0);
-            if t <= 0.0 {
-                continue;
-            }
-            let retain = 1.0 - strength * t * t * (3.0 - 2.0 * t);
-            for channel in pixel[..6].as_chunks_mut::<2>().0 {
-                let value = f16::from_le_bytes(*channel).to_f32();
-                *channel = f16::from_f32(value * retain).to_le_bytes();
+
+    pub(crate) fn apply_rows(&self, first: usize, pixels: &mut [u8]) {
+        if self.strength == 0.0 {
+            return;
+        }
+        let stride = self.x_squared.len() * 8;
+        for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+            let y_squared = squared_axis(first + y, self.height);
+            for (&x_squared, pixel) in self.x_squared.iter().zip(row.as_chunks_mut::<8>().0) {
+                // Leave the centre flat and fade symmetrically toward the corners.
+                let t = (x_squared + y_squared - 0.25) * (4.0 / 3.0);
+                if t <= 0.0 {
+                    continue;
+                }
+                let retain = 1.0 - self.strength * t * t * (3.0 - 2.0 * t);
+                for channel in pixel[..6].as_chunks_mut::<2>().0 {
+                    let value = f16::from_le_bytes(*channel).to_f32();
+                    *channel = f16::from_f32(value * retain).to_le_bytes();
+                }
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn apply_vignette(pixels: &mut [u8], size: Size, percent: u8) {
+    Vignette::new(size, percent).apply_rows(0, pixels);
 }
 
 pub fn portal_glyphs(compact: [u16; 6], planet_index: u16) -> String {
@@ -248,6 +267,12 @@ mod tests {
 
         let mut half = original.clone();
         apply_vignette(&mut half, size, 50);
+        let mut striped = original.clone();
+        let vignette = Vignette::new(size, 50);
+        for (strip, rows) in striped.chunks_mut(3 * 12 * 8).enumerate() {
+            vignette.apply_rows(strip * 3, rows);
+        }
+        assert_eq!(half, striped);
         let mut full = original;
         apply_vignette(&mut full, size, 100);
         let half = half.as_chunks::<8>().0;
