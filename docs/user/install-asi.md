@@ -5,12 +5,19 @@ Windows Steam版の内部ビルド186923が対象です。確認したローダ�
 ## 導入と更新
 
 1. ゲームを終了します。既存のASIローダーが、ゲームの起動時に `Binaries/scripts` 内のプラグインを読み込めることを確認します。ローダーの起動タイミング設定は既定値で使えます。
-2. すでに撮影MODを使っている場合は、`Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json` を展開先とは別の場所へコピーします。DLL版から切り替えるときは、撮影MODが以前に配置した `Binaries/xinput9_1_0.dll` をゲームフォルダーの外へ移します。他のMODやASIローダーが配置したDLLはそのまま使います。
+2. すでにRust版を使っている場合は、`Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json` を展開先とは別の場所へコピーします。RustのDLL版から切り替えるときは、撮影MODが配置した `Binaries/xinput9_1_0.dll` をゲームフォルダーの外へ移します。他のMODやASIローダーが配置したDLLはそのまま使います。
 3. ASI版ZIP内の `NMSVR_FinePhotoMode_Rust` フォルダーを `NMS.exe` がある `Binaries` へ展開します。保存した設定があれば、`vr_photo/photo_settings.json` に戻します。
 4. `Install.cmd` を実行します。ゲームから撮影用の素材を生成し、`Binaries/scripts/NMSVR_FinePhotoMode.asi` を配置します。
 5. SteamからVRで起動します。
 
 セットアップを中断した場合は、ゲームを閉じて同じZIPの `Install.cmd` を再実行してください。
+
+### Rust版より前の版から切り替える場合
+
+- 旧DLL版では `Binaries/NMSVR_FinePhotoMode_DLL/vr_photo/photo_settings.json` を保存します。この旧版が配置した `Binaries/xinput9_1_0.dll` と `GAMEDATA/MODS/NMSVR_FinePhotoMode_DLL` をゲームフォルダーの外へ移します。
+- 旧ランチャー版では、展開先の `vr_photo/photo_settings.json` を保存し、Steamの起動オプションから旧ランチャーの指定を外します。`GAMEDATA/MODS/NMSVR_PhotoStockEffects_186686` が残っていれば、ゲームフォルダーの外へ移します。
+
+その後、ASI版を展開し、保存した設定を新しい `vr_photo/photo_settings.json` に戻してから `Install.cmd` を実行します。
 
 ## 撮影と設定
 
