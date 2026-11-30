@@ -9,6 +9,9 @@ publish = false
 name = "xinput9_1_0"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+asi = []
+
 [dependencies]
 ab_glyph = "0.2"
 bcdec_rs = "0.2"

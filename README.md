@@ -20,6 +20,10 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 
 解像度やショートカットなどの常用設定は、VRの「オプション」→「カメラ」から変更できます。 [操作と設定](docs/user/Photo-Settings.md)
 
+### ASIローダーを使う場合
+
+Ultimate ASI Loaderを導入済みの環境では、`NMSVR_FinePhotoMode_ASI.zip` を選べます。同じ `xinput9_1_0.dll` を使う別のMODがある環境向けです。 [ASI版の導入と切り替え](docs/user/install-asi.md)
+
 ## ライセンス
 
 MOD本体のコードはzlibライセンス（SPDX ID `Zlib`）で配布します。依存ライブラリのライセンスは配布ZIPの `licenses` に収録しています。 [ライセンス全文](LICENSE)

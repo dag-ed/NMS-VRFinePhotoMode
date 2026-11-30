@@ -2,7 +2,7 @@ use std::path::Path;
 
 fn main() {
     let target = std::env::var("TARGET").expect("Cargo provides the build target");
-    if target != "x86_64-pc-windows-msvc" {
+    if target != "x86_64-pc-windows-msvc" || std::env::var_os("CARGO_FEATURE_ASI").is_some() {
         return;
     }
 
