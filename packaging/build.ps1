@@ -10,18 +10,22 @@ Push-Location -LiteralPath $repo
 try {
     $cargoPath = (Get-Command $Cargo -CommandType Application).Source
     $manifest = 'rust/Cargo.toml'
-    $flags = @('--manifest-path', $manifest, '--locked', '--target', 'x86_64-pc-windows-msvc')
-    if ($Offline) { $flags += '--offline' }
-    if ($Asi) { $flags += @('--features', 'asi') }
-    & $cargoPath test @flags
-    if ($LASTEXITCODE) { throw 'Rust tests failed.' }
-    & $cargoPath build @flags --release
-    if ($LASTEXITCODE) { throw 'Rust packaging build failed.' }
-
     $metadataFlags = @('--manifest-path', $manifest, '--locked', '--format-version', '1', '--filter-platform', 'x86_64-pc-windows-msvc')
     if ($Offline) { $metadataFlags += '--offline' }
     $metadata = & $cargoPath metadata @metadataFlags | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Could not read Cargo dependency metadata.' }
+    $targetDirectory = $metadata.target_directory
+
+    $flags = @('--manifest-path', $manifest, '--locked', '--target', 'x86_64-pc-windows-msvc')
+    if ($Offline) { $flags += '--offline' }
+    if ($Asi) {
+        $targetDirectory = Join-Path $targetDirectory 'asi'
+        $flags += @('--features', 'asi', '--target-dir', $targetDirectory)
+    }
+    & $cargoPath test @flags
+    if ($LASTEXITCODE) { throw 'Rust tests failed.' }
+    & $cargoPath build @flags --release
+    if ($LASTEXITCODE) { throw 'Rust packaging build failed.' }
 
     $staging = Join-Path $repo ('build/rust-package-' + [guid]::NewGuid().ToString('N'))
     $name = 'NMSVR_FinePhotoMode_Rust'
@@ -32,7 +36,7 @@ try {
     $package = Join-Path $staging $name
     $licenses = Join-Path $package 'licenses'
     New-Item -ItemType Directory -Path $licenses, (Join-Path $package 'vr_photo') -Force | Out-Null
-    $output = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc/release'
+    $output = Join-Path $targetDirectory 'x86_64-pc-windows-msvc/release'
     $module = Join-Path $output 'xinput9_1_0.dll'
     $moduleHash = (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash
     Copy-Item -LiteralPath $module -Destination (Join-Path $package $moduleName)
