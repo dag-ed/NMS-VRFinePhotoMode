@@ -16,6 +16,8 @@ SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビル
 
 以下はゲームの素材を読み取り、新しい出力フォルダーに撮影・基地用の描画パイプラインとグリフ素材を作るコマンド。配布版と同じ設定から解像度を解決する場合は `--game NMS.exe photo_settings.json 出力先` を使用する。
 
+全ファイルを同じ親フォルダーの一時ディレクトリに書き込んでから、指定先の名前で公開する。途中で通常の入出力エラーが起きた場合は一時ディレクトリを片付け、元の指定先で再実行できる。すでに存在する指定先は更新しない。
+
 ```powershell
 $game = 'C:/SteamLibrary/steamapps/common/No Man''s Sky'
 New-Item -ItemType Directory -Path build -Force | Out-Null

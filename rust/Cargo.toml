@@ -25,6 +25,7 @@ xmltree = { version = "0.12", features = ["attribute-order"] }
 minhook-sys = "0.1.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
