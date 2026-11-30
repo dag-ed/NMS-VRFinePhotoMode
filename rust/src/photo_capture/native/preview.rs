@@ -235,15 +235,20 @@ pub(crate) fn preview_tick(game: &photo_ui::Game, scene: usize, ui: usize) {
     }
     capture.preview.displaying.store(true, Ordering::Release);
     capture.publish_preview(scene);
-    let now = Instant::now();
-    if !capture.state.lock().is_ok_and(|mut state| {
-        !state.shots.is_active()
-            && !state.executing
-            && !state.preview.draw.is_active()
-            && state.preview.schedule.sample(now)
-    }) {
-        return;
-    }
+    let now = {
+        let Ok(mut state) = capture.state.lock() else {
+            return;
+        };
+        if state.shots.is_active() || state.executing || state.preview.draw.is_active() {
+            return;
+        }
+        // A wait for the state lock must not consume the sampling interval.
+        let now = Instant::now();
+        if !state.preview.schedule.sample(now) {
+            return;
+        }
+        now
+    };
     capture.prepare_resource(
         &capture.preview.resource,
         c"PIPELINES/NMSVR_PHOTO_PREVIEW.BIN",
