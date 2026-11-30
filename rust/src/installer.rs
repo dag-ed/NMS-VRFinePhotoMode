@@ -147,6 +147,7 @@ pub fn install(folder: &Path) -> io::Result<()> {
             "Extract the complete package into the game's Binaries directory",
         ));
     }
+    let dll = read_packaged_proxy(&package)?;
     if game_running()? {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
@@ -221,10 +222,6 @@ pub fn install(folder: &Path) -> io::Result<()> {
 
     let settings = Settings::load(&package.join(CONFIG), &executable, None)?;
     let generated = game_assets(&data.join("PCBANKS"), settings.size)?;
-    let dll = fs::read(package.join("photo-proxy.dll"))?;
-    if !dll.starts_with(b"MZ") {
-        return Err(io::Error::other("Invalid packaged Windows DLL"));
-    }
     if game_running()? {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
@@ -261,6 +258,26 @@ pub fn install(folder: &Path) -> io::Result<()> {
         settings.source,
     );
     Ok(())
+}
+
+fn read_packaged_proxy(package: &Path) -> io::Result<Vec<u8>> {
+    let checksum = fs::read_to_string(package.join("photo-proxy.sha256")).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Cannot read photo-proxy.sha256. Extract the complete package: {error}"),
+        )
+    })?;
+    let dll = fs::read(package.join("photo-proxy.dll"))?;
+    if !dll.starts_with(b"MZ") {
+        return Err(io::Error::other("Invalid packaged Windows DLL"));
+    }
+    if !sha256(&dll).eq_ignore_ascii_case(checksum.trim()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Packaged DLL does not match photo-proxy.sha256. Extract the complete package",
+        ));
+    }
+    Ok(dll)
 }
 
 fn game_running() -> io::Result<bool> {
@@ -451,6 +468,59 @@ impl Transaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_a_matching_packaged_proxy_checksum() -> io::Result<()> {
+        let package = std::env::temp_dir().join(format!("nmsvr-proxy-{}", std::process::id()));
+        fs::create_dir(&package)?;
+        let dll = package.join("photo-proxy.dll");
+        let checksum = package.join("photo-proxy.sha256");
+        let bytes = b"MZtest proxy payload";
+        fs::write(&dll, bytes)?;
+        let missing = read_packaged_proxy(&package);
+        fs::write(&checksum, "not a checksum")?;
+        let malformed = read_packaged_proxy(&package);
+        fs::write(&checksum, format!("{}\n", sha256(bytes).to_uppercase()))?;
+        let matching = read_packaged_proxy(&package);
+        fs::write(&dll, b"MZ")?;
+        let truncated = read_packaged_proxy(&package);
+        fs::remove_file(&checksum)?;
+        fs::remove_file(&dll)?;
+        fs::remove_dir(&package)?;
+
+        assert_eq!(matching?, bytes);
+        assert!(missing.is_err());
+        assert!(malformed.is_err());
+        assert!(truncated.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn broken_package_leaves_the_existing_proxy_and_receipt_in_place() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("nmsvr-broken-package-{}", std::process::id()));
+        let binaries = root.join("Binaries");
+        let package = binaries.join(PACKAGE);
+        fs::create_dir_all(&package)?;
+        fs::write(binaries.join(PROXY), b"existing proxy")?;
+        fs::write(package.join(RECEIPT), b"existing receipt")?;
+        fs::write(package.join("photo-proxy.dll"), b"MZ")?;
+        fs::write(
+            package.join("photo-proxy.sha256"),
+            sha256(b"MZvalid package"),
+        )?;
+        let result = install(&package);
+        let proxy = fs::read(binaries.join(PROXY));
+        let receipt = fs::read(package.join(RECEIPT));
+        let setup_started = package.join("setup.lock").exists();
+        fs::remove_dir_all(&root)?;
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(proxy?, b"existing proxy");
+        assert_eq!(receipt?, b"existing receipt");
+        assert!(!setup_started);
+        Ok(())
+    }
 
     #[test]
     fn setup_launch_exclusion_prevents_a_new_process_until_release() -> io::Result<()> {
