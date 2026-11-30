@@ -10,11 +10,11 @@ SteamVR向けのフォトモードMODです。ゲーム内シャッターで単�
 
 ## インストール
 
+すでに導入済みの場合は、ZIPを展開する前に撮影設定を保存してください。 [更新の手順](docs/user/install.md#更新)
+
 1. [GitHub Releases](https://github.com/dag-ed/NMS-VRFinePhotoMode/releases) から `NMSVR_FinePhotoMode_Rust.zip` を取得します。
 2. ゲームを終了し、ZIP内の `NMSVR_FinePhotoMode_Rust` フォルダーを、ゲームの `NMS.exe` がある `Binaries` に展開します。
 3. 展開したフォルダー内の `Install.cmd` を実行し、Steamの「プレイ」からVR版を起動します。
-
-導入済みの場合は、展開前に撮影設定を保存してください。 [更新の手順](docs/user/install.md#更新)
 
 解像度やショートカットなどの常用設定は、VRの「オプション」→「カメラ」から変更できます。 [操作と設定](docs/user/Photo-Settings.md)
 

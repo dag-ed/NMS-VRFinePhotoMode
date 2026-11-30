@@ -2,6 +2,8 @@
 
 Windows Steam版の内部ビルド186923に対応します。
 
+すでに導入済みの場合は、ZIPを展開する前に撮影設定を保存してください。 [更新の手順](#更新)
+
 ## 新規導入
 
 1. ゲームを終了し、Steamでローカルファイルを開きます。
@@ -20,6 +22,10 @@ Windows Steam版の内部ビルド186923に対応します。
 ### 旧DLL版から更新する場合
 
 `Binaries/NMSVR_FinePhotoMode_DLL` を使う版からは、先にその中の `vr_photo/photo_settings.json` を保存します。旧版が配置した `Binaries/xinput9_1_0.dll` と `GAMEDATA/MODS/NMSVR_FinePhotoMode_DLL` をゲームフォルダーの外に退避してから新しいZIPを展開し、設定を `Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json` に戻して `Install.cmd` を実行します。
+
+### 旧ランチャー版から更新する場合
+
+ゲームを終了し、Steamのゲームプロパティで、このMODの旧ランチャーを指定した起動オプションを外してください。`GAMEDATA/MODS/NMSVR_PhotoStockEffects_186686` が残っている場合は、ゲームフォルダーの外に退避してから新規導入の手順を進めます。
 
 ## 撮影と設定
 
