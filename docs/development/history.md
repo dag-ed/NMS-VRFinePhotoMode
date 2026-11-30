@@ -1,8 +1,16 @@
 # 初期調査と設計の経緯
 
+ここでは旧版の実装と、当時のゲームビルドでの検証を記録する。現行版の手順は [起動と配布構成](runtime.md) と [検証手順](verification.md) を参照する。
+
 ## 旧版のソースと検証用ツール
 
 Rust移植をマージした時点のコミット `cc7fd56` に、Pythonランチャー、同梱PythonのDLL版、C++試作、素材生成スクリプトと旧テストを保存している。過去の調査を再現する場合は、そのコミットのチェックアウトと当時の対応ゲームビルドを使う。 [旧版を含むソースツリー](https://github.com/dag-ed/NMS-VRFinePhotoMode/tree/cc7fd56c9650451f004cb21feeb27f3bf79a8d73)
+
+移植時は旧版と現行実装の原型を比較し、SPIR-Vなど7ファイルのバイト列、撮影用と基地用のXML、グリフPNG、3種のフォントを照合した。当時の比較にはRustの出力、旧版の描画素材、グリフ素材、幅と高さを渡す。 [比較スクリプト](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/check_rust_assets.py) · [描画素材](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/build_stock_photo_effects.py) · [グリフ素材](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/prepare_vr_address_assets.py)
+
+### 旧版の診断ログ
+
+旧版の `vr_photo/logs` にSteamランチャーとpyMHFの記録があった。`Photo target size`、`Sized photo scene`、`Photo dispatch entered/finished`、`Stock photo readback`、`Photo Combine readback`、`Stock shutter scene variables` は、入場・対象の描画・保存前の状態を順に追う目印だった。基地写真は `Base thumbnail mono`、水面診断は `Water diagnostic shutter` のチケットを使った。
 
 旧診断画像では、アルファに目印を付けたRGBA16Fの読み戻しから、明るさの比較画像を生成した。テスト用のファイアウォール設定には当時のSteamライブラリの固定パスを使っていた。 [明るさの比較スクリプト](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/compare_brightness.py) · [当時のネットワーク隔離スクリプト](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/Photo-Network.ps1)
 
@@ -19,6 +27,8 @@ Rust移植をマージした時点のコミット `cc7fd56` に、Pythonラン�
 カメラと画像サイズも個別に試作した。`PhotoModeVRFPOffset.X` の変更は初期視点への影響を見るため、`ScreenshotForUploadWidth/Height` はアップロード用の寸法が通常写真と共有されるか確かめるための試作。非VRでは `CharacterUnarmedCam.OffsetX` を+0.8から−0.8へ変更し、通常プレイから視点が変わって手前の人物が隠していた船体側面が見えることを確認した。3点の水平変位は人物のリング859 px、船体の標識176 px、遠方の植物22 px。部位による差と遮蔽の変化は、画面の単純な横ずらしと視点の移動を区別するのに使える。撮影間に照明と待機姿勢の差があったので、対応位置は正規化相互相関で比較した。 [試作ビルダー](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/build_probes.py) · [対応位置の測定](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/measure_parallax.py)
 
 ## 標準シャッター、カメラノード、投影
+
+7.14の独自SDR PNG出力と姿勢の試作では `output`、`lock_first_shot`、`local_offset` を使った。後のランチャーでは、起動前に解決した寸法を可変名の `PIPELINES/NMSVR_PHOTO_<幅>X<高さ>.BIN` と子プロセスの `NMS_VR_PHOTO_LAUNCH_RESOLUTION` に渡した。 [旧PNGの設定](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/vr_photo/photo_core.py) · [7.14試作](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/vr_photo/README.md)
 
 - 7.14のOpenVR初期化はモード値5を設定する。元のシャッターにはVRで幅だけを半分にする分岐があり、エミュレーターで1920×1080→960×1080を再現した。このビルドの別の箇所ではVR時の比率を1.6に固定し、画角をHMD側から取得していた。幅と高さの変更に加え、撮影時の投影条件も確認する必要がある。7.13で似た原本寸法が報告されたが、7.13で同じ命令を通ったかは未確認。 [ゲーム命令のオフライン確認](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/research/check_game_paths.py)
 - 型情報の `cGcCameraBehaviourPhotoMode` と `cGcCameraBehaviourScreenshot` には別の仮想関数表があった。標準シャッターの描画コールバックは姿勢・投影・パイプライン・出力先を共通描画関数へ渡す。標準保存コールバックは同じ出力先から寸法とピクセルを得る。視錐台を作る関数まで描画経路をたどれた。共通描画への7か所の直接呼び出しは同じグラフィックスマネージャーを使っていた。
