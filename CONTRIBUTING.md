@@ -4,6 +4,8 @@
 
 個別の変更範囲と完了条件は依頼やIssueに記録します。複数の変更にわたって維持する挙動は [VRフォトモード仕様](docs/spec/vr-photo.md) を更新し、利用者の操作や設定に影響する差分は [利用者向けREADME](README.md) や [配布ZIPの導入案内](docs/user/install.md) に反映します。
 
+仕様とテストの作成、ブランチ、PRの独立レビューは開発ガイドに従います。 [修正の進め方](AGENTS.md#修正の進め方)
+
 既存の実装、描画経路、調査結果、再検証の手順は [技術資料](docs/development/index.md) から参照できます。
 
 ## ディレクトリ構成
@@ -36,7 +38,7 @@ Windows x64のMSVC向けRustツールチェーンと、Visual Studio 2022の「C
 
 バージョンは [Semantic Versioning 2.0.0](https://semver.org/) に準じ、Gitタグは `vMAJOR.MINOR.PATCH` とします。直近のリリースからの変更に応じて、互換性を保つ修正では `PATCH`、機能追加では `MINOR` を上げます。`v0` 系列では互換性を崩す変更も `MINOR` を上げ、`MINOR` を上げるときは `PATCH` を `0` に戻します。メンテナーが明示的に `v1.0.0` への移行を指示するまでは `v0` 系列を維持します。
 
-プルリクエストのWindowsビルドを確認して `main` にマージしてから、配布するバージョンを決めます。マージ後の `main` を取得し、リリース対象のコミットにタグを付けます。タグをpushすると、ビルド成功後に同名のGitHub Releaseが公開され、Rust版ZIPが添付されます。
+プルリクエストのWindowsビルドを確認して `main` にマージしてから、配布するバージョンを決めます。マージ後の `main` を取得し、リリース対象のコミットにタグを付けます。タグをpushすると、ビルド成功後に同名のGitHub Releaseが公開され、配布ZIPが添付されます。
 
 ```powershell
 $version = 'v0.X.Y'
