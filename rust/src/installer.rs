@@ -486,6 +486,10 @@ mod tests {
         let malformed = read_packaged_proxy(&package);
         fs::write(&checksum, format!("{}\n", sha256(bytes).to_uppercase()))?;
         let matching = read_packaged_proxy(&package);
+        let corrupted_hash = format!("\u{feff}{}\0", sha256(bytes));
+        fs::write(&checksum, corrupted_hash)?;
+        let extraneous_characters = read_packaged_proxy(&package);
+        fs::write(&checksum, sha256(bytes))?;
         fs::write(&dll, b"MZ")?;
         let truncated = read_packaged_proxy(&package);
         fs::remove_file(&checksum)?;
@@ -495,6 +499,7 @@ mod tests {
         assert_eq!(matching?, bytes);
         assert!(missing.is_err());
         assert!(malformed.is_err());
+        assert!(extraneous_characters.is_err());
         assert!(truncated.is_err());
         Ok(())
     }

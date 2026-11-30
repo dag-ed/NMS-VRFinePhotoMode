@@ -81,7 +81,7 @@ try {
         )
         try {
             $archivedHash = $checksumReader.ReadToEnd().Trim()
-            if ($archivedHash -ne $proxyHash) {
+            if (![string]::Equals($archivedHash, $proxyHash, [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'The packaged checksum does not match the built DLL.'
             }
         } finally {
@@ -89,7 +89,8 @@ try {
         }
         $proxyEntry = $archive.GetEntry("$name/photo-proxy.dll").Open()
         try {
-            if ((Get-FileHash -InputStream $proxyEntry -Algorithm SHA256).Hash -ne $archivedHash) {
+            $archivedProxyHash = (Get-FileHash -InputStream $proxyEntry -Algorithm SHA256).Hash
+            if (![string]::Equals($archivedProxyHash, $archivedHash, [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'The packaged DLL does not match its SHA-256 checksum.'
             }
         } finally {
