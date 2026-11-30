@@ -8,6 +8,7 @@ pub(super) struct DispatchTicket {
     submitted: Option<u64>,
     early: Vec<EarlyDispatch>,
     claimed: bool,
+    preview_submitting: bool,
 }
 
 struct EarlyDispatch {
@@ -101,8 +102,16 @@ impl<D: Copy, E> ShotLifecycle<D, E> {
 
     pub(crate) fn awaiting_uncorrected_dispatch(&self) -> bool {
         self.active.as_ref().is_some_and(|shot| {
-            matches!(&shot.render, Render::Queued { ticket, .. } if ticket.submitted.is_some())
+            matches!(&shot.render, Render::Queued { ticket, .. } if ticket.submitted.is_some() || ticket.preview_submitting)
         })
+    }
+
+    pub(crate) fn track_preview_submission(&mut self, id: ShotId) {
+        if let Some(shot) = self.active.as_mut().filter(|shot| shot.id == id)
+            && let Render::Queued { ticket, .. } = &mut shot.render
+        {
+            ticket.preview_submitting = true;
+        }
     }
 
     pub(crate) fn begin_uncorrected_dispatch(&mut self, command: u64) -> Option<ShotId> {
@@ -120,7 +129,11 @@ impl<D: Copy, E> ShotLifecycle<D, E> {
         let Render::Queued { ticket, .. } = &mut shot.render else {
             return None;
         };
-        (ticket.submitted.is_none() && ticket.observe_early(command)).then_some(shot.id)
+        if !ticket.preview_submitting || ticket.submitted.is_some() {
+            return None;
+        }
+        ticket.observe_early(command);
+        Some(shot.id)
     }
 
     pub(crate) fn finish_early_dispatch(&mut self, id: ShotId, command: u64) {
@@ -196,6 +209,10 @@ impl<D: Copy, E> ShotLifecycle<D, E> {
             && context == *expected
         {
             ticket.submit(now, command);
+            ticket.preview_submitting = false;
+            // After receiving the exact native ticket, only that ticket's
+            // early dispatch could settle the target's ownership.
+            ticket.early.retain(|entry| entry.command == command);
             if ticket.submitted == Some(command)
                 && ticket
                     .early
@@ -292,6 +309,7 @@ impl DispatchTicket {
             submitted: None,
             early: Vec::new(),
             claimed: false,
+            preview_submitting: false,
         }
     }
 
@@ -338,7 +356,7 @@ impl DispatchTicket {
         if self.early.iter().any(|early| early.command == command) {
             return true;
         }
-        if self.early.len() >= 64 {
+        if !self.preview_submitting && self.early.len() >= 64 {
             self.claimed = true;
             return false;
         }

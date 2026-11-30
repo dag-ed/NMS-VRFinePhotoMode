@@ -239,6 +239,12 @@ mod tests {
         let path = std::env::var_os("NMSVR_TEST_GLYPH_DIR").unwrap();
         let size = Size::new(1920, 1080).unwrap();
         let art = AddressArt::load(Path::new(&path), size).unwrap();
+        let thin = crate::photo_preview::preview_size(Size::new(48, 8192).unwrap());
+        assert!(
+            art.resized(thin)
+                .prepare_stamp("0123456789AB", "ユークリッド銀河")
+                .is_some()
+        );
         let mut pixels = f16::from_f32(0.5).to_le_bytes().repeat(1920 * 1080 * 4);
         assert!(art.stamp(&mut pixels, size, "0123456789AB", "ユークリッド銀河"));
         let first_half = 1920 * 540 * 8;

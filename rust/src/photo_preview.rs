@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 use crate::settings::Size;
 
 const MAX_SIDE: u32 = 640;
+// Twelve glyph cells, two margins and room for the outline.
+const ADDRESS_PIXELS: u32 = 16;
 const INTERVAL: Duration = Duration::from_millis(300);
 const STATIONARY_REFRESH: Duration = Duration::from_millis(1200);
 
@@ -11,7 +13,11 @@ pub(crate) fn preview_size(photo: Size) -> Size {
     if longest <= MAX_SIDE {
         return photo;
     }
-    let scale = |side: u32| (side * MAX_SIDE + longest / 2).div_euclid(longest).max(1);
+    let scale = |side: u32| {
+        (side * MAX_SIDE + longest / 2)
+            .div_euclid(longest)
+            .max(side.min(ADDRESS_PIXELS))
+    };
     Size::new(scale(photo.width()), scale(photo.height())).expect("bounded preview dimensions")
 }
 
@@ -135,6 +141,18 @@ mod tests {
         let preview = preview_size(photo);
         assert_eq!(preview.width(), 640);
         assert!((preview.height() as f32 - 640.0 / photo.aspect()).abs() <= 0.5);
+    }
+
+    #[test]
+    fn very_thin_photos_retain_enough_raster_pixels_for_the_address() {
+        assert_eq!(
+            preview_size(Size::new(48, 8192).unwrap()),
+            Size::new(16, 640).unwrap(),
+        );
+        assert_eq!(
+            preview_size(Size::new(8192, 10).unwrap()),
+            Size::new(640, 10).unwrap(),
+        );
     }
 
     #[test]

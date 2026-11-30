@@ -711,6 +711,12 @@ mod tests {
             let mut draw = ShotLifecycle::<u64, ()>::default();
             let shot = draw.reserve(5, 5, 9, ()).unwrap();
             assert_eq!(draw.queue(5, 9, 3, now, 17), Some(shot));
+            draw.track_preview_submission(shot);
+            for other in 100..180 {
+                assert_eq!(draw.observe_early_dispatch(other), Some(shot));
+                draw.finish_early_dispatch(shot, other);
+            }
+            assert!(draw.awaiting_uncorrected_dispatch());
             assert_eq!(draw.observe_early_dispatch(6), Some(shot));
             draw.finish_early_dispatch(shot, 6);
             assert_eq!(draw.observe_early_dispatch(4), Some(shot));

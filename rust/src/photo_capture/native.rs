@@ -133,7 +133,31 @@ enum DrawId {
 
 enum RenderCompletion {
     Draw(DrawId, bool),
-    EarlyPreview(ShotId, u64),
+    ObservedPreview(PreviewObservation),
+}
+
+enum PreviewObservation {
+    Submitted(ShotId),
+    Early(ShotId, u64),
+}
+
+impl State {
+    fn observe_preview_dispatch(&mut self, command: u64) -> Option<PreviewObservation> {
+        if let Some(id) = self.preview.draw.begin_uncorrected_dispatch(command) {
+            return Some(PreviewObservation::Submitted(id));
+        }
+        let id = self.preview.draw.observe_early_dispatch(command)?;
+        Some(PreviewObservation::Early(id, command))
+    }
+
+    fn finish_preview_observation(&mut self, observation: PreviewObservation) {
+        match observation {
+            PreviewObservation::Submitted(id) => self.preview.draw.finish_dispatch(id, false),
+            PreviewObservation::Early(id, command) => {
+                self.preview.draw.finish_early_dispatch(id, command);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -640,10 +664,20 @@ extern "system" fn submit(
     caller: usize,
 ) -> u64 {
     let original: Submit = unsafe { std::mem::transmute(SUBMIT.load(Ordering::Acquire)) };
+    let tracked = CAPTURE
+        .get()
+        .filter(|capture| caller.checked_sub(capture.base) == Some(SUBMIT_RETURN))
+        .and_then(|capture| THIS_DRAW.get().map(|id| (capture, id)));
+    if let Some((capture, DrawId::Preview(id))) = tracked
+        && let Ok(mut state) = capture.state.lock()
+    {
+        // Observe render returns only during this native submission, even if
+        // it processes unrelated commands before it returns the exact ticket.
+        state.preview.draw.track_preview_submission(id);
+        capture.refresh_dispatch_work(&state, Instant::now());
+    }
     let ticket = unsafe { original(context, mode, first, second, third, mask, last) };
-    if let Some(capture) = CAPTURE.get()
-        && caller.checked_sub(capture.base) == Some(SUBMIT_RETURN)
-        && let Some(id) = THIS_DRAW.get()
+    if let Some((capture, id)) = tracked
         && let Ok(mut state) = capture.state.lock()
     {
         let now = Instant::now();
@@ -674,8 +708,8 @@ extern "system" fn dispatch(command: usize) {
                     DrawId::Preview(id) => state.preview.draw.finish_dispatch(id, corrected),
                 }
             }
-            RenderCompletion::EarlyPreview(id, ticket) => {
-                state.preview.draw.finish_early_dispatch(id, ticket);
+            RenderCompletion::ObservedPreview(observation) => {
+                state.finish_preview_observation(observation);
             }
         }
         capture.refresh_dispatch_work(&state, Instant::now());
@@ -697,17 +731,18 @@ impl Capture {
             return None;
         }
         let mut state = self.state.lock().ok()?;
-        if state.executing {
-            return None;
-        }
-        let mut engine = self.engine;
-        if state.stage.is_pending() && state.stage.restore(&mut engine).is_err() {
-            return None;
-        }
         let now = Instant::now();
         let drawing = (|| {
             let bytes = memory::read::<8>(command.checked_add(8)? as *const u8).ok()?;
             let ticket = u64::from_le_bytes(bytes);
+            let mut engine = self.engine;
+            if state.executing
+                || state.stage.is_pending() && state.stage.restore(&mut engine).is_err()
+            {
+                return state
+                    .observe_preview_dispatch(ticket)
+                    .map(RenderCompletion::ObservedPreview);
+            }
             let adjusted = photo_ui::game()
                 .and_then(photo_ui::Game::scene)
                 .and_then(|scene| {
@@ -724,12 +759,9 @@ impl Capture {
                         })
                 });
             let Some((id, draw)) = adjusted else {
-                if let Some(id) = state.preview.draw.begin_uncorrected_dispatch(ticket) {
-                    state.executing = true;
-                    return Some(RenderCompletion::Draw(DrawId::Preview(id), false));
-                }
-                let id = state.preview.draw.observe_early_dispatch(ticket)?;
-                return Some(RenderCompletion::EarlyPreview(id, ticket));
+                return state
+                    .observe_preview_dispatch(ticket)
+                    .map(RenderCompletion::ObservedPreview);
             };
             let (source, stage) = (draw.source, draw.stage);
             let corrected = state
@@ -1005,6 +1037,54 @@ mod tests {
     use crate::capture::apply_vignette;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
+
+    #[test]
+    fn observing_an_uncorrected_preview_preserves_the_stage_owner() {
+        let mut state = State {
+            executing: true,
+            ..State::default()
+        };
+        let now = Instant::now();
+        let options = PhotoOptions {
+            effects: PhotoEffects {
+                address: None,
+                vignette: 0,
+            },
+            origin: None,
+            fov: 60.0,
+            roll: 0.0,
+            focus: 0,
+            lens_flare: false,
+        };
+        let preview = &mut state.preview.draw;
+        let shot = preview.reserve(1, 2, 3, options).unwrap();
+        let draw = DrawPlan {
+            source: 4,
+            stage: Stage {
+                pipeline: 5,
+                index: 0,
+            },
+            focus: 0,
+            lens_flare: false,
+        };
+        assert_eq!(preview.queue(1, 3, 6, now, draw), Some(shot));
+        preview.submit(shot, now, 6, 7);
+        assert!(state.observe_preview_dispatch(99).is_none());
+        assert!(matches!(
+            state.observe_preview_dispatch(7),
+            Some(PreviewObservation::Submitted(id)) if id == shot
+        ));
+        state.finish_preview_observation(PreviewObservation::Submitted(shot));
+        assert!(state.executing);
+        assert!(state.preview.draw.readback_is_safe());
+        assert_eq!(state.preview.draw.begin_save(2), Some(shot));
+        assert!(matches!(
+            state.preview.draw.readback(shot, 3),
+            ShotReadback::Uncorrected
+        ));
+        state.preview.draw.finish_save(shot);
+        assert!(!state.preview.draw.is_active());
+    }
 
     #[test]
     #[ignore = "requires a supported game and an installed staging directory"]
