@@ -6,7 +6,7 @@ use std::{
 use crate::{
     armour, debug_error,
     game_build::VerifiedGame,
-    installer::{self, CONFIG, DIMENSIONS, PACKAGE},
+    installer::{self, CONFIG, DIMENSIONS, LoadMethod, PACKAGE},
     pause, photo_capture, photo_ui,
     settings::{PhotoConfig, Settings, Size},
     settings_ui,
@@ -56,14 +56,18 @@ impl CaptureSetup {
 }
 
 pub(crate) fn install(game: &VerifiedGame, executable: &Path) {
-    let base = game.base();
-    if let Err(error) = unsafe { pause::install(base as *mut u8) } {
-        debug_error("native photo pause unavailable", &error);
-    }
     let Some(binaries) = executable.parent() else {
         return;
     };
     let package = binaries.join(PACKAGE);
+    if let Err(error) = installer::verify_load_method(&package, LoadMethod::BUILD) {
+        debug_error("VR photo runtime unavailable", &error);
+        return;
+    }
+    let base = game.base();
+    if let Err(error) = unsafe { pause::install(base as *mut u8) } {
+        debug_error("native photo pause unavailable", &error);
+    }
     let config = match PhotoConfig::read(&package.join(CONFIG)) {
         Ok(config) => config,
         Err(error) => {

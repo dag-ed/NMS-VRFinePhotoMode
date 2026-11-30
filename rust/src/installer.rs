@@ -24,8 +24,10 @@ use crate::{
 
 pub(crate) const PACKAGE: &str = "NMSVR_FinePhotoMode_Rust";
 const PROXY: &str = "xinput9_1_0.dll";
+const ASI_PLUGIN: &str = "scripts/NMSVR_FinePhotoMode.asi";
 const RECEIPT: &str = "installed.json";
 const JOURNAL: &str = "setup-pending";
+const ASI_JOURNAL: &str = "asi-setup-pending";
 const RESIZE_JOURNAL: &str = "resize-pending";
 pub(crate) const CONFIG: &str = "vr_photo/photo_settings.json";
 pub(crate) const DIMENSIONS: &str = "dll-photo-size.txt";
@@ -34,10 +36,106 @@ const COMMITTED: &str = "committed";
 const OWNED: &str = "owned";
 const ROLLED_BACK: &str = "rolled-back";
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LoadMethod {
+    #[default]
+    Proxy,
+    Asi,
+}
+
+impl LoadMethod {
+    pub(crate) const BUILD: Self = if cfg!(feature = "asi") {
+        Self::Asi
+    } else {
+        Self::Proxy
+    };
+
+    fn is_proxy(&self) -> bool {
+        *self == Self::Proxy
+    }
+
+    fn module_path(self, binaries: &Path) -> PathBuf {
+        binaries.join(match self {
+            Self::Proxy => PROXY,
+            Self::Asi => ASI_PLUGIN,
+        })
+    }
+
+    fn journal(self) -> &'static str {
+        match self {
+            Self::Proxy => JOURNAL,
+            Self::Asi => ASI_JOURNAL,
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Proxy => Self::Asi,
+            Self::Asi => Self::Proxy,
+        }
+    }
+
+    fn payload(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Proxy => ("photo-proxy.dll", "photo-proxy.sha256"),
+            Self::Asi => ("photo-plugin.asi", "photo-plugin.sha256"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default, skip_serializing_if = "LoadMethod::is_proxy")]
+    load_method: LoadMethod,
     proxy: String,
     renderer: BTreeMap<PathBuf, String>,
+}
+
+impl Receipt {
+    fn for_load_method(package: &Path, load_method: LoadMethod) -> io::Result<Self> {
+        let receipt: Self =
+            serde_json::from_slice(&fs::read(package.join(RECEIPT))?).map_err(io::Error::other)?;
+        if receipt.load_method != load_method {
+            return Err(io::Error::other("Use the installed VR Photo Mode module"));
+        }
+        Ok(receipt)
+    }
+
+    fn owns_module(&self, path: &Path, load_method: LoadMethod) -> bool {
+        self.load_method == load_method && hash_file(path).is_ok_and(|hash| hash == self.proxy)
+    }
+}
+
+pub(crate) fn verify_load_method(package: &Path, load_method: LoadMethod) -> io::Result<()> {
+    Receipt::for_load_method(package, load_method).map(|_| ())
+}
+
+fn checked_install_target(
+    binaries: &Path,
+    load_method: LoadMethod,
+    receipt: Option<&Receipt>,
+) -> io::Result<()> {
+    let target = load_method.module_path(binaries);
+    if target.try_exists()? && !receipt.is_some_and(|entry| entry.owns_module(&target, load_method))
+    {
+        return Err(io::Error::other(format!(
+            "{} belongs to another installation",
+            target.display()
+        )));
+    }
+    let other = load_method.other();
+    let other_path = other.module_path(binaries);
+    if other_path.try_exists()?
+        && (other == LoadMethod::Asi
+            || receipt.is_some_and(|entry| entry.owns_module(&other_path, other)))
+    {
+        return Err(io::Error::other(format!(
+            "Move the other VR Photo Mode module out of the game directory first: {}",
+            other_path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn setup_lock(package: &Path) -> io::Result<fs::File> {
@@ -54,11 +152,15 @@ fn exclusive_game_image(executable: &Path) -> io::Result<fs::File> {
 }
 
 pub(crate) fn preparation_pending(package: &Path) -> io::Result<bool> {
-    Ok(package.join(JOURNAL).try_exists()? || package.join(RESIZE_JOURNAL).try_exists()?)
+    Ok(setup_pending(package)? || package.join(RESIZE_JOURNAL).try_exists()?)
 }
 
-/// Runs before the game's entry point. Use filesystem and CPU work only.
-pub(crate) fn prepare_resolution(executable: &Path) -> io::Result<()> {
+fn setup_pending(package: &Path) -> io::Result<bool> {
+    Ok(package.join(JOURNAL).try_exists()? || package.join(ASI_JOURNAL).try_exists()?)
+}
+
+/// Runs before the game discovers its loose MOD files. Use filesystem and CPU work only.
+pub(crate) fn prepare_resolution(executable: &Path, load_method: LoadMethod) -> io::Result<()> {
     let binaries = executable
         .parent()
         .ok_or_else(|| io::Error::other("Missing Binaries directory"))?;
@@ -68,7 +170,7 @@ pub(crate) fn prepare_resolution(executable: &Path) -> io::Result<()> {
         return Ok(());
     }
     let _exclusive = setup_lock(&package)?;
-    if package.join(JOURNAL).try_exists()? {
+    if setup_pending(&package)? {
         return Err(io::Error::other(
             "Finish the interrupted photo setup with the game closed",
         ));
@@ -89,13 +191,12 @@ pub(crate) fn prepare_resolution(executable: &Path) -> io::Result<()> {
 
     let previous = Size::parse(&fs::read_to_string(&dimensions)?)?;
     let desired = Settings::load(&config, executable, None)?.size;
+    let mut receipt = Receipt::for_load_method(&package, load_method)?;
     if previous == desired {
         return Ok(());
     }
     game_build::verify(executable)?;
-    let mut receipt: Receipt =
-        serde_json::from_slice(&fs::read(&receipt_path)?).map_err(io::Error::other)?;
-    if hash_file(&binaries.join(PROXY))? != receipt.proxy
+    if !receipt.owns_module(&load_method.module_path(binaries), load_method)
         || renderer_inventory(&renderer)? != receipt.renderer
     {
         return Err(io::Error::other(
@@ -132,6 +233,7 @@ fn write_receipt(path: &Path, receipt: &Receipt) -> io::Result<()> {
 }
 
 pub fn install(folder: &Path) -> io::Result<()> {
+    let load_method = LoadMethod::BUILD;
     let package = folder.canonicalize()?;
     let binaries = package
         .parent()
@@ -156,12 +258,12 @@ pub fn install(folder: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing game directory"))?;
     let data = game.join("GAMEDATA");
     let mods = data.join("MODS");
-    let proxy = binaries.join(PROXY);
+    let module = load_method.module_path(binaries);
     let renderer = mods.join(PACKAGE);
     let receipt_path = package.join(RECEIPT);
     let assets = package.join("vr_photo/assets");
     let dimensions = package.join(DIMENSIONS);
-    let targets = [&renderer, &assets, &dimensions, &proxy, &receipt_path];
+    let targets = [&renderer, &assets, &dimensions, &module, &receipt_path];
     let _exclusive = setup_lock(&package)?;
     let mut game_image = exclusive_game_image(&executable)
         .map_err(|error| io::Error::other(format!("Cannot reserve NMS.exe for setup: {error}")))?;
@@ -171,7 +273,12 @@ pub fn install(folder: &Path) -> io::Result<()> {
     // The same read-only handle verifies the build and excludes new launches
     // during recovery and publication, including a first install without a proxy.
     game_build::verify_contents(&mut game_image)?;
-    let journal = package.join(JOURNAL);
+    if package.join(load_method.other().journal()).try_exists()? {
+        return Err(io::Error::other(
+            "Finish the interrupted setup with the same ZIP before switching versions",
+        ));
+    }
+    let journal = package.join(load_method.journal());
     let transaction = Transaction {
         journal: &journal,
         targets: &targets,
@@ -180,7 +287,7 @@ pub fn install(folder: &Path) -> io::Result<()> {
         journal: &package.join(RESIZE_JOURNAL),
         targets: &[&renderer.join(PHOTO_RESOURCE), &dimensions, &receipt_path],
     };
-    let dll = recover_and_read_proxy(&package, &transaction, &resize)?;
+    let dll = recover_and_read_module(&package, &transaction, &resize, load_method)?;
 
     let receipt = match fs::read(&receipt_path) {
         Ok(bytes) => Some(serde_json::from_slice::<Receipt>(&bytes).map_err(io::Error::other)?),
@@ -194,15 +301,7 @@ pub fn install(folder: &Path) -> io::Result<()> {
             "Remove the active renderer from the previous photo mod before installing",
         ));
     }
-    if proxy.exists()
-        && receipt
-            .as_ref()
-            .is_none_or(|receipt| hash_file(&proxy).ok().as_ref() != Some(&receipt.proxy))
-    {
-        return Err(io::Error::other(
-            "Binaries/xinput9_1_0.dll belongs to another installation",
-        ));
-    }
+    checked_install_target(binaries, load_method, receipt.as_ref())?;
     if renderer.exists()
         && receipt.as_ref().is_none_or(|receipt| {
             renderer_inventory(&renderer).ok().as_ref() != Some(&receipt.renderer)
@@ -224,10 +323,12 @@ pub fn install(folder: &Path) -> io::Result<()> {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
     fs::create_dir_all(&mods)?;
+    fs::create_dir_all(module.parent().unwrap())?;
     transaction.run(|transaction| {
         fs::create_dir(transaction.staged(0))?;
         fs::create_dir(transaction.staged(1))?;
         let mut received = Receipt {
+            load_method,
             proxy: sha256(&dll),
             renderer: BTreeMap::new(),
         };
@@ -254,31 +355,33 @@ pub fn install(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn recover_and_read_proxy(
+fn recover_and_read_module(
     package: &Path,
     setup: &Transaction<'_>,
     resize: &Transaction<'_>,
+    load_method: LoadMethod,
 ) -> io::Result<Vec<u8>> {
     setup.recover()?;
     resize.recover()?;
-    read_packaged_proxy(package)
+    read_packaged_module(package, load_method)
 }
 
-fn read_packaged_proxy(package: &Path) -> io::Result<Vec<u8>> {
-    let checksum = fs::read_to_string(package.join("photo-proxy.sha256")).map_err(|error| {
+fn read_packaged_module(package: &Path, load_method: LoadMethod) -> io::Result<Vec<u8>> {
+    let (module_name, checksum_name) = load_method.payload();
+    let checksum = fs::read_to_string(package.join(checksum_name)).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("Cannot read photo-proxy.sha256. Extract the complete package: {error}"),
+            format!("Cannot read {checksum_name}. Extract the complete package: {error}"),
         )
     })?;
-    let dll = fs::read(package.join("photo-proxy.dll"))?;
+    let dll = fs::read(package.join(module_name))?;
     if !dll.starts_with(b"MZ") {
         return Err(io::Error::other("Invalid packaged Windows DLL"));
     }
     if !sha256(&dll).eq_ignore_ascii_case(checksum.trim()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Packaged DLL does not match photo-proxy.sha256. Extract the complete package",
+            format!("{module_name} does not match {checksum_name}. Extract the complete package"),
         ));
     }
     Ok(dll)
@@ -474,24 +577,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_receipt_still_owns_the_xinput_proxy() {
+        let receipt: Receipt = serde_json::from_str(r#"{"proxy":"abc","renderer":{}}"#).unwrap();
+        assert_eq!(receipt.load_method, LoadMethod::Proxy);
+        let encoded = serde_json::to_value(receipt).unwrap();
+        assert!(encoded.get("load_method").is_none());
+    }
+
+    #[test]
+    fn only_the_installed_module_can_start_the_runtime() -> io::Result<()> {
+        let package =
+            std::env::temp_dir().join(format!("nmsvr-load-method-{}", std::process::id()));
+        fs::create_dir(&package)?;
+        let receipt = package.join(RECEIPT);
+        fs::write(&receipt, r#"{"proxy":"abc","renderer":{}}"#)?;
+        assert!(verify_load_method(&package, LoadMethod::Proxy).is_ok());
+        assert!(verify_load_method(&package, LoadMethod::Asi).is_err());
+        fs::write(
+            &receipt,
+            r#"{"load_method":"asi","proxy":"abc","renderer":{}}"#,
+        )?;
+        assert!(verify_load_method(&package, LoadMethod::Asi).is_ok());
+        assert!(verify_load_method(&package, LoadMethod::Proxy).is_err());
+        fs::remove_file(receipt)?;
+        assert!(verify_load_method(&package, LoadMethod::Asi).is_err());
+        fs::remove_dir(package)
+    }
+
+    #[test]
+    fn asi_setup_leaves_an_external_proxy_and_other_plugins_alone() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("nmsvr-asi-assets-{}", std::process::id()));
+        fs::create_dir_all(root.join("scripts"))?;
+        let proxy = root.join(PROXY);
+        let companion = root.join("scripts/OtherMod.asi");
+        fs::write(&proxy, b"existing loader")?;
+        fs::write(&companion, b"other plugin")?;
+        let receipt = Receipt {
+            load_method: LoadMethod::Proxy,
+            proxy: sha256(b"our old proxy"),
+            renderer: BTreeMap::new(),
+        };
+        checked_install_target(&root, LoadMethod::Asi, Some(&receipt))?;
+        let asi_path = LoadMethod::Asi.module_path(&root);
+        assert_eq!(asi_path, root.join("scripts/NMSVR_FinePhotoMode.asi"));
+        fs::write(&asi_path, b"foreign file")?;
+        assert!(checked_install_target(&root, LoadMethod::Asi, Some(&receipt)).is_err());
+        fs::remove_file(&asi_path)?;
+        fs::write(&proxy, b"our old proxy")?;
+        assert!(checked_install_target(&root, LoadMethod::Asi, Some(&receipt)).is_err());
+        fs::write(&proxy, b"existing loader")?;
+        fs::write(&asi_path, b"our ASI")?;
+        let receipt = Receipt {
+            load_method: LoadMethod::Asi,
+            proxy: sha256(b"our ASI"),
+            renderer: BTreeMap::new(),
+        };
+        checked_install_target(&root, LoadMethod::Asi, Some(&receipt))?;
+        assert!(checked_install_target(&root, LoadMethod::Proxy, Some(&receipt)).is_err());
+        assert_eq!(fs::read(&proxy)?, b"existing loader");
+        assert_eq!(fs::read(&companion)?, b"other plugin");
+        fs::remove_file(asi_path)?;
+        fs::remove_file(companion)?;
+        fs::remove_file(proxy)?;
+        fs::remove_dir(root.join("scripts"))?;
+        fs::remove_dir(root)
+    }
+
+    #[test]
     fn requires_a_matching_packaged_proxy_checksum() -> io::Result<()> {
         let package = std::env::temp_dir().join(format!("nmsvr-proxy-{}", std::process::id()));
         fs::create_dir(&package)?;
-        let dll = package.join("photo-proxy.dll");
-        let checksum = package.join("photo-proxy.sha256");
+        let (module_name, checksum_name) = LoadMethod::BUILD.payload();
+        let dll = package.join(module_name);
+        let checksum = package.join(checksum_name);
         let bytes = b"MZtest proxy payload";
         fs::write(&dll, bytes)?;
-        let missing = read_packaged_proxy(&package);
+        let missing = read_packaged_module(&package, LoadMethod::BUILD);
         fs::write(&checksum, "not a checksum")?;
-        let malformed = read_packaged_proxy(&package);
+        let malformed = read_packaged_module(&package, LoadMethod::BUILD);
         fs::write(&checksum, format!("{}\n", sha256(bytes).to_uppercase()))?;
-        let matching = read_packaged_proxy(&package);
+        let matching = read_packaged_module(&package, LoadMethod::BUILD);
         let corrupted_hash = format!("\u{feff}{}\0", sha256(bytes));
         fs::write(&checksum, corrupted_hash)?;
-        let extraneous_characters = read_packaged_proxy(&package);
+        let extraneous_characters = read_packaged_module(&package, LoadMethod::BUILD);
         fs::write(&checksum, sha256(bytes))?;
         fs::write(&dll, b"MZ")?;
-        let truncated = read_packaged_proxy(&package);
+        let truncated = read_packaged_module(&package, LoadMethod::BUILD);
         fs::remove_file(&checksum)?;
         fs::remove_file(&dll)?;
         fs::remove_dir(&package)?;
@@ -529,7 +700,7 @@ mod tests {
             journal: &package.join(RESIZE_JOURNAL),
             targets: &[],
         };
-        let no_pending = recover_and_read_proxy(&package, &setup, &resize);
+        let no_pending = recover_and_read_module(&package, &setup, &resize, LoadMethod::Proxy);
         assert_eq!(no_pending.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&proxy)?, b"existing proxy");
         assert_eq!(fs::read(&receipt)?, b"existing receipt");
@@ -540,7 +711,7 @@ mod tests {
         fs::write(setup.staged(1), b"replacement receipt")?;
         setup.mark(READY)?;
         fs::rename(&proxy, setup.backup(0))?;
-        let result = recover_and_read_proxy(&package, &setup, &resize);
+        let result = recover_and_read_module(&package, &setup, &resize, LoadMethod::Proxy);
         let proxy = fs::read(&proxy);
         let receipt = fs::read(&receipt);
         let removed_journal = !journal.exists();
@@ -607,9 +778,16 @@ mod tests {
         let desired = Size::new(1920, 1080)?;
         let photo = renderer.join(PHOTO_RESOURCE);
         fs::write(&photo, sized_photo(&template, original)?)?;
-        let proxy = b"unchanged proxy fixture";
-        fs::write(binaries.join(PROXY), proxy)?;
+        let load_method = LoadMethod::BUILD;
+        let module_path = load_method.module_path(&binaries);
+        fs::create_dir_all(module_path.parent().unwrap())?;
+        let proxy = b"unchanged module fixture";
+        fs::write(&module_path, proxy)?;
+        if load_method == LoadMethod::Asi {
+            fs::write(binaries.join(PROXY), b"existing ASI loader fixture")?;
+        }
         let old_receipt = Receipt {
+            load_method,
             proxy: sha256(proxy),
             renderer: renderer_inventory(&renderer)?,
         };
@@ -623,19 +801,27 @@ mod tests {
             r#"{"resolution_mode":"custom","width":1920,"height":1080,"vertical_fov":60}"#,
         )?;
 
-        prepare_resolution(&executable)?;
+        assert!(prepare_resolution(&executable, load_method.other()).is_err());
+        assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, original);
+        prepare_resolution(&executable, load_method)?;
         assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, desired);
         assert_eq!(fs::read(&photo)?, sized_photo(&template, desired)?);
         assert_eq!(fs::read(renderer.join(STOCK_PIPELINE))?, stock);
         assert_eq!(fs::read(renderer.join(PHOTO_TEMPLATE))?, template);
-        assert_eq!(fs::read(binaries.join(PROXY))?, proxy);
+        assert_eq!(fs::read(module_path)?, proxy);
+        if load_method == LoadMethod::Asi {
+            assert_eq!(
+                fs::read(binaries.join(PROXY))?,
+                b"existing ASI loader fixture"
+            );
+        }
         let updated: Receipt =
             serde_json::from_slice(&fs::read(&receipt)?).map_err(io::Error::other)?;
         assert_eq!(updated.proxy, old_receipt.proxy);
         assert_eq!(updated.renderer, renderer_inventory(&renderer)?);
 
         let modified = fs::metadata(&photo)?.modified()?;
-        prepare_resolution(&executable)?;
+        prepare_resolution(&executable, load_method)?;
         assert_eq!(fs::metadata(&photo)?.modified()?, modified);
         assert!(!preparation_pending(&package)?);
 
@@ -648,7 +834,7 @@ mod tests {
             binaries.join("SETTINGS/TKGRAPHICSSETTINGS.MXML"),
             br#"<Data><Property name="ResolutionWidth" value="1600"/><Property name="ResolutionHeight" value="900"/></Data>"#,
         )?;
-        prepare_resolution(&executable)?;
+        prepare_resolution(&executable, load_method)?;
         assert_eq!(
             Size::parse(&fs::read_to_string(dimensions)?)?,
             Size::new(1600, 900)?

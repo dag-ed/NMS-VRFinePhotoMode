@@ -2,7 +2,7 @@
 
 ## ビルドの識別
 
-SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビルド、MODの `v0.*` タグは別の識別子。セットアップと起動ワーカーは、NMS.exeのSHA-256を内部ビルド `186923` の既知の値と照合する。
+SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビルド、MODのリリースタグは別の識別子。セットアップと起動ワーカーは、NMS.exeのSHA-256を内部ビルド `186923` の既知の値と照合する。
 
 ゲーム更新後は、実行ファイルのハッシュ、フックの前後の命令とレイアウト、素材の入力ハッシュと生成結果を照合する。 [対応ビルドの判定](../../rust/src/game_build.rs) · [ビルド固有の定義](../../rust/src/game_build/edition_186923.rs) · [ゲーム素材の検証と生成](../../rust/src/assets.rs)
 
@@ -11,6 +11,18 @@ SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビル
 `rust/` のWindows x64向けDLLは、システムのXInputへ既存の4関数を同じ序数で転送する。対応ビルドでVR起動を検出すると、起動ワーカーが時間停止の分岐を調整する。その後フォトモードに入ると、ゲーム本体が参加者の状態を非VRと同じ条件で判定する。非VRと未対応ビルドではゲーム標準の処理を使う。
 
 テスト用プロセスでWindowsによるDLLの自動読み込み、XInputの転送、VR指定時の未対応ビルドの検出を確認した。参加者の状態、時間刻み、退出を変えた512条件で時間停止判定が非VR基準と一致した。 [起動処理](../../rust/src/lib.rs) · [オフライン検証手順](verification.md#コードとオフラインの確認)
+
+## ASIローダーからの起動
+
+`asi` 機能を指定すると、XInput転送の代わりに、Ultimate ASI Loaderが呼び出す `InitializeASI` を公開する。VR起動時に同じ解像度更新処理を同期実行し、その後に撮影・入力・設定のワーカーを起動する。公開したコールバックが有効な間コードを保持するため、ASIモジュールはプロセス終了まで固定する。 [Ultimate ASI Loaderのプラグイン仕様](https://github.com/ThirteenAG/Ultimate-ASI-Loader/blob/v10.0.5/readme.md#writing-plugins) · [起動処理](../../rust/src/lib.rs)
+
+`./packaging/build.ps1 -Asi` は `dist/NMSVR_FinePhotoMode_ASI.zip` を生成する。Cargoの出力先をDLL版と分け、両方のセットアップとモジュールをそれぞれの出力先から収録する。セットアップは同じ撮影設定と素材を使い、`Binaries/scripts/NMSVR_FinePhotoMode.asi` を配置する。導入済みのローダーや他のプラグインを保護し、現在の起動方式とハッシュをセットアップ記録で照合する。フック登録は記録と同じ起動方式のモジュールだけが行う。従来のDLL版の記録も読み込める。 [ASI版の導入手順](../user/install-asi.md) · [セットアップ](../../rust/src/installer.rs)
+
+2026年11月30日、内部ビルド186923の隔離コピーで、Ultimate ASI Loader v10.0.5のx64版を `xinput9_1_0.dll` として起動し、同じローダーからNMS.rs v4.0.10のASI版と撮影MODを読み込んだ。ローダーの起動タイミングは既定値を使い、ログではNMS.exeの `AcquireSRWLockExclusive` 呼び出しから両プラグインが読み込まれた。NMS.rsの設定パイプから応答があり、ゲーム内メニューのフック登録も確認した。 [Ultimate ASI Loader v10.0.5](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/tag/v10.0.5) · [NMS.rs v4.0.10](https://github.com/skythebro/NMS.rs/releases/tag/v4.0.10)
+
+セットアップ後に撮影設定を2560×1440から1280×720へ変更し、仮想HMDでゲームを起動した。起動時に変更された描画素材は撮影用パイプラインだけで、素材のハッシュは更新後の記録と一致した。ローダーとNMS.rsのファイルのハッシュも照合した。仮想Touch操作で左Yの長押しからフォトモードに入り、ゲーム内シャッターで1280×720のJPEGを保存した。写真にはグリフと銀河名が写った。実機での操作と、同じゲーム関数や素材を変更するMODとの組み合わせは未確認。
+
+別の隔離コピーでは、公開済み `v1.0.0` のDLL版からASI版へ切り替え、その後DLL版へ戻した。撮影設定のハッシュは両方の切り替えを通して一致した。セットアップは、他方の撮影モジュールが残った状態での併設と、既存ローダーへの上書きを拒否した。
 
 ## 描画素材を単独で生成する
 

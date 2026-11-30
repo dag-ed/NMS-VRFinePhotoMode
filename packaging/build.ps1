@@ -1,6 +1,7 @@
 param(
     [string]$Cargo = 'cargo',
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$Asi
 )
 
 $ErrorActionPreference = 'Stop'
@@ -9,30 +10,39 @@ Push-Location -LiteralPath $repo
 try {
     $cargoPath = (Get-Command $Cargo -CommandType Application).Source
     $manifest = 'rust/Cargo.toml'
+    $metadataFlags = @('--manifest-path', $manifest, '--locked', '--format-version', '1', '--filter-platform', 'x86_64-pc-windows-msvc')
+    if ($Offline) { $metadataFlags += '--offline' }
+    $metadata = & $cargoPath metadata @metadataFlags | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Could not read Cargo dependency metadata.' }
+    $targetDirectory = $metadata.target_directory
+
     $flags = @('--manifest-path', $manifest, '--locked', '--target', 'x86_64-pc-windows-msvc')
     if ($Offline) { $flags += '--offline' }
+    if ($Asi) {
+        $targetDirectory = Join-Path $targetDirectory 'asi'
+        $flags += @('--features', 'asi', '--target-dir', $targetDirectory)
+    }
     & $cargoPath test @flags
     if ($LASTEXITCODE) { throw 'Rust tests failed.' }
     & $cargoPath build @flags --release
     if ($LASTEXITCODE) { throw 'Rust packaging build failed.' }
 
-    $metadataFlags = @('--manifest-path', $manifest, '--locked', '--format-version', '1', '--filter-platform', 'x86_64-pc-windows-msvc')
-    if ($Offline) { $metadataFlags += '--offline' }
-    $metadata = & $cargoPath metadata @metadataFlags | ConvertFrom-Json
-    if ($LASTEXITCODE) { throw 'Could not read Cargo dependency metadata.' }
-
     $staging = Join-Path $repo ('build/rust-package-' + [guid]::NewGuid().ToString('N'))
     $name = 'NMSVR_FinePhotoMode_Rust'
+    $zipName = if ($Asi) { 'NMSVR_FinePhotoMode_ASI' } else { $name }
+    $moduleName = if ($Asi) { 'photo-plugin.asi' } else { 'photo-proxy.dll' }
+    $checksumName = if ($Asi) { 'photo-plugin.sha256' } else { 'photo-proxy.sha256' }
+    $guide = if ($Asi) { 'docs/user/install-asi.md' } else { 'docs/user/install.md' }
     $package = Join-Path $staging $name
     $licenses = Join-Path $package 'licenses'
     New-Item -ItemType Directory -Path $licenses, (Join-Path $package 'vr_photo') -Force | Out-Null
-    $output = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc/release'
-    $proxy = Join-Path $output 'xinput9_1_0.dll'
-    $proxyHash = (Get-FileHash -LiteralPath $proxy -Algorithm SHA256).Hash
-    Copy-Item -LiteralPath $proxy -Destination (Join-Path $package 'photo-proxy.dll')
-    Set-Content -LiteralPath (Join-Path $package 'photo-proxy.sha256') -Value $proxyHash -Encoding ascii
+    $output = Join-Path $targetDirectory 'x86_64-pc-windows-msvc/release'
+    $module = Join-Path $output 'xinput9_1_0.dll'
+    $moduleHash = (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash
+    Copy-Item -LiteralPath $module -Destination (Join-Path $package $moduleName)
+    Set-Content -LiteralPath (Join-Path $package $checksumName) -Value $moduleHash -Encoding ascii
     Copy-Item -LiteralPath (Join-Path $output 'prepare_renderer.exe') -Destination (Join-Path $package 'SetupPhoto.exe')
-    Copy-Item -LiteralPath 'docs/user/install.md' -Destination (Join-Path $package 'README.md')
+    Copy-Item -LiteralPath $guide -Destination (Join-Path $package 'README.md')
     Copy-Item -LiteralPath 'packaging/Install.cmd' -Destination (Join-Path $package 'Install.cmd')
     Copy-Item -LiteralPath 'LICENSE','docs/user/Photo-Settings.md' -Destination $package
     Copy-Item -LiteralPath 'packaging/photo_settings.json' -Destination (Join-Path $package 'vr_photo/photo_settings.json')
@@ -68,33 +78,33 @@ try {
 
     $dist = Join-Path $repo 'dist'
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
-    $zip = Join-Path $dist "$name.zip"
+    $zip = Join-Path $dist "$zipName.zip"
     $temporaryZip = "$staging.zip"
     [System.IO.Compression.ZipFile]::CreateFromDirectory($staging, $temporaryZip)
     $archive = [System.IO.Compression.ZipFile]::OpenRead($temporaryZip)
     try {
-        foreach ($file in 'photo-proxy.dll','photo-proxy.sha256','SetupPhoto.exe','Install.cmd','README.md','Photo-Settings.md','vr_photo/photo_settings.json','LICENSE') {
+        foreach ($file in $moduleName,$checksumName,'SetupPhoto.exe','Install.cmd','README.md','Photo-Settings.md','vr_photo/photo_settings.json','LICENSE') {
             if (!$archive.GetEntry("$name/$file")) { throw "ZIP entry missing: $file" }
         }
         $checksumReader = [System.IO.StreamReader]::new(
-            $archive.GetEntry("$name/photo-proxy.sha256").Open(), [System.Text.UTF8Encoding]::new($false, $true), $false
+            $archive.GetEntry("$name/$checksumName").Open(), [System.Text.UTF8Encoding]::new($false, $true), $false
         )
         try {
             $archivedHash = $checksumReader.ReadToEnd().Trim()
-            if (![string]::Equals($archivedHash, $proxyHash, [StringComparison]::OrdinalIgnoreCase)) {
-                throw 'The packaged checksum does not match the built DLL.'
+            if (![string]::Equals($archivedHash, $moduleHash, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'The packaged checksum does not match the built module.'
             }
         } finally {
             $checksumReader.Dispose()
         }
-        $proxyEntry = $archive.GetEntry("$name/photo-proxy.dll").Open()
+        $moduleEntry = $archive.GetEntry("$name/$moduleName").Open()
         try {
-            $archivedProxyHash = (Get-FileHash -InputStream $proxyEntry -Algorithm SHA256).Hash
-            if (![string]::Equals($archivedProxyHash, $archivedHash, [StringComparison]::OrdinalIgnoreCase)) {
-                throw 'The packaged DLL does not match its SHA-256 checksum.'
+            $archivedModuleHash = (Get-FileHash -InputStream $moduleEntry -Algorithm SHA256).Hash
+            if (![string]::Equals($archivedModuleHash, $archivedHash, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'The packaged module does not match its SHA-256 checksum.'
             }
         } finally {
-            $proxyEntry.Dispose()
+            $moduleEntry.Dispose()
         }
         if ($archive.Entries.Name -match '^(python.*|pymhf|NMS.exe)$') {
             throw 'The Rust ZIP includes an unexpected runtime or game executable.'

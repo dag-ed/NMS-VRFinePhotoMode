@@ -29,13 +29,17 @@ jobs:
           workspaces: rust -> target
           cache-bin: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build and verify the Rust ZIP
-        run: ./packaging/build.ps1
+      - name: Build and verify the DLL and ASI ZIPs
+        run: |
+          ./packaging/build.ps1
+          ./packaging/build.ps1 -Asi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: package
         with:
           name: NMSVR_FinePhotoMode_Rust
-          path: dist/NMSVR_FinePhotoMode_Rust.zip
+          path: |
+            dist/NMSVR_FinePhotoMode_Rust.zip
+            dist/NMSVR_FinePhotoMode_ASI.zip
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -61,5 +65,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           rust_zip=dist/NMSVR_FinePhotoMode_Rust.zip
+          asi_zip=dist/NMSVR_FinePhotoMode_ASI.zip
           test -s "$rust_zip"
-          gh release create "$RELEASE_TAG" "$rust_zip" --verify-tag --title "$RELEASE_TAG" --generate-notes
+          test -s "$asi_zip"
+          gh release create "$RELEASE_TAG" "$rust_zip" "$asi_zip" --verify-tag --title "$RELEASE_TAG" --generate-notes
