@@ -1,6 +1,9 @@
 use std::io;
 
-use crate::settings::Size;
+use crate::{
+    optics::{DOF_VARIABLE, FLARE_VARIABLE},
+    settings::Size,
+};
 
 pub const PHOTO_STAGE: &str = "PhotoCleanCapture";
 const UI_STAGES: [&str; 3] = ["UI", "NonSimulationUIClear", "NonSimulationUI"];
@@ -96,6 +99,8 @@ impl PhotoStage {
         scene: &mut impl Scene,
         source: u32,
         target: Stage,
+        focus: i32,
+        lens_flare: bool,
     ) -> io::Result<()> {
         let stage_count = scene.stage_count(target.pipeline);
         if self.is_pending()
@@ -114,6 +119,17 @@ impl PhotoStage {
                 .filter(|index| (0..stage_count).contains(index))
                 .ok_or_else(|| io::Error::other(format!("Missing private photo stage {name}")))?;
         }
+        let lens = [
+            (DOF_VARIABLE, focus),
+            (FLARE_VARIABLE, i32::from(lens_flare)),
+        ];
+        let mut indices = [0; 2];
+        for (index, (name, _)) in indices.iter_mut().zip(lens) {
+            *index = scene
+                .variable_index(target.pipeline, name)
+                .filter(|index| *index >= 0)
+                .ok_or_else(|| io::Error::other(format!("Missing photo variable {name}")))?;
+        }
         copy_capture_state(scene, source, target.pipeline, true)?;
         // Leaving Photo Mode can make the live menu visible before the queued draw.
         for stage in ui {
@@ -122,6 +138,18 @@ impl PhotoStage {
                 if scene.stage_enabled(stage) != 0 {
                     return Err(io::Error::other("Private photo UI stage is still enabled"));
                 }
+            }
+        }
+        for (index, (_, value)) in indices.into_iter().zip(lens) {
+            if scene.variable(target.pipeline, index) != value {
+                scene.set_variable(target.pipeline, index, value);
+            }
+        }
+        for (index, (name, value)) in indices.into_iter().zip(lens) {
+            if scene.variable(target.pipeline, index) != value {
+                return Err(io::Error::other(format!(
+                    "Photo variable {name} did not take effect"
+                )));
             }
         }
         self.active = Some(target);
@@ -187,8 +215,10 @@ mod tests {
     struct TestScene {
         source_vars: [i32; 9],
         destination_vars: [i32; 9],
+        lens: [i32; 2],
         stages: [i32; 5],
         missing_var: Option<&'static str>,
+        rejected_var: Option<&'static str>,
         fail_stage_write: bool,
     }
     impl Scene for TestScene {
@@ -221,6 +251,13 @@ mod tests {
             if pipeline == 2 && self.missing_var == Some(name) {
                 return None;
             }
+            if pipeline == 2 {
+                match name {
+                    DOF_VARIABLE => return Some(9),
+                    FLARE_VARIABLE => return Some(10),
+                    _ => (),
+                }
+            }
             WEATHER_AND_WATER
                 .iter()
                 .position(|variable| *variable == name)
@@ -229,12 +266,19 @@ mod tests {
         fn variable(&self, pipeline: u32, index: i32) -> i32 {
             if pipeline == 1 {
                 self.source_vars[index as usize]
+            } else if index >= 9 {
+                self.lens[(index - 9) as usize]
             } else {
                 self.destination_vars[index as usize]
             }
         }
         fn set_variable(&mut self, _: u32, index: i32, value: i32) {
-            self.destination_vars[index as usize] = value;
+            match index {
+                9 if self.rejected_var != Some(DOF_VARIABLE) => self.lens[0] = value,
+                10 if self.rejected_var != Some(FLARE_VARIABLE) => self.lens[1] = value,
+                9 | 10 => (),
+                _ => self.destination_vars[index as usize] = value,
+            }
         }
     }
 
@@ -249,14 +293,20 @@ mod tests {
             pipeline: 2,
             index: 4,
         };
-        activation.activate(&mut scene, 1, target).unwrap();
+        activation
+            .activate(&mut scene, 1, target, 0, false)
+            .unwrap();
         assert_eq!(scene.destination_vars, scene.source_vars);
         for index in 1..=3 {
             assert_eq!(scene.stage_enabled(Stage { pipeline: 1, index }), 1);
             assert_eq!(scene.stage_enabled(Stage { pipeline: 2, index }), 0);
         }
         assert!(activation.is_pending());
-        assert!(activation.activate(&mut scene, 1, target).is_err());
+        assert!(
+            activation
+                .activate(&mut scene, 1, target, 0, false)
+                .is_err()
+        );
         scene.fail_stage_write = true;
         assert!(activation.restore(&mut scene).is_err());
         assert!(activation.is_pending());
@@ -265,7 +315,9 @@ mod tests {
         assert!(!activation.is_pending());
         assert_eq!(scene.stage_enabled(target), 0);
         scene.source_vars = [0; 9];
-        activation.activate(&mut scene, 1, target).unwrap();
+        activation
+            .activate(&mut scene, 1, target, 0, false)
+            .unwrap();
         assert_eq!(scene.destination_vars, [0; 9]);
         activation.restore(&mut scene).unwrap();
     }
@@ -286,13 +338,60 @@ mod tests {
                     Stage {
                         pipeline: 2,
                         index: 4
-                    }
+                    },
+                    0,
+                    false,
                 )
                 .is_err()
         );
         assert!(!activation.is_pending());
         assert_eq!(scene.destination_vars, [0; 9]);
         assert_eq!(scene.stages, [0; 5]);
+    }
+
+    #[test]
+    fn a_shot_requires_both_lens_parameters_to_match_after_the_previous_shot() {
+        let target = Stage {
+            pipeline: 2,
+            index: 4,
+        };
+        let mut scene = TestScene::default();
+        let mut activation = PhotoStage::default();
+        activation
+            .activate(&mut scene, 1, target, 14, true)
+            .unwrap();
+        assert_eq!(scene.lens, [14, 1]);
+        activation.restore(&mut scene).unwrap();
+
+        for key in [DOF_VARIABLE, FLARE_VARIABLE] {
+            scene.missing_var = Some(key);
+            assert!(
+                activation
+                    .activate(&mut scene, 1, target, 22, false)
+                    .is_err()
+            );
+            assert!(!activation.is_pending());
+            assert_eq!(scene.stage_enabled(target), 0);
+        }
+        scene.missing_var = None;
+
+        for key in [DOF_VARIABLE, FLARE_VARIABLE] {
+            scene.lens = [14, 1];
+            scene.rejected_var = Some(key);
+            assert!(
+                activation
+                    .activate(&mut scene, 1, target, 22, false)
+                    .is_err()
+            );
+            assert!(!activation.is_pending());
+            assert_eq!(scene.stage_enabled(target), 0);
+        }
+        scene.rejected_var = None;
+        activation
+            .activate(&mut scene, 1, target, 22, false)
+            .unwrap();
+        assert_eq!(scene.lens, [22, 0]);
+        activation.restore(&mut scene).unwrap();
     }
 
     #[test]
