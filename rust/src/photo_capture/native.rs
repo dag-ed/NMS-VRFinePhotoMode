@@ -651,15 +651,10 @@ impl Capture {
                 .shots
                 .begin_dispatch(scene, now, u64::from_le_bytes(bytes))?;
             let (source, stage) = (draw.source, draw.stage);
-            for (key, value) in [
-                (DOF_VARIABLE, draw.focus),
-                (FLARE_VARIABLE, i32::from(draw.lens_flare)),
-            ] {
-                if let Some(index) = engine.variable_index(stage.pipeline, key) {
-                    engine.set_variable(stage.pipeline, index, value);
-                }
-            }
-            let corrected = state.stage.activate(&mut engine, source, stage).is_ok();
+            let corrected = state
+                .stage
+                .activate(&mut engine, source, stage, draw.focus, draw.lens_flare)
+                .is_ok();
             state.executing = corrected;
             Some((id, corrected))
         })();
