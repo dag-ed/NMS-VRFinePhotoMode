@@ -226,9 +226,9 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     }
     session.active = active;
     drop(session);
-    if next == 2 {
+    if active {
         photo_capture::prepare(false);
-    } else if !active {
+    } else {
         photo_capture::exit();
     }
 }
@@ -254,7 +254,7 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
         return;
     }
     photo_capture::prepare(true);
-    if integer(ui as usize + STATE) == Some(2) {
+    if matches!(integer(ui as usize + STATE), Some(1 | 2)) {
         photo_capture::prepare(false);
     }
     let now = Instant::now();

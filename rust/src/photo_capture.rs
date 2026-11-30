@@ -15,7 +15,7 @@ use crate::{
     caller::with_caller,
     capture::{DispatchTicket, PendingReadbacks, Pose, apply_vignette, portal_glyphs},
     hooks::{self, Hook},
-    memory,
+    memory, openvr_frame,
     optics::{DOF_VARIABLE, FLARE_VARIABLE},
     photo_lens,
     photo_ui::{self, PHOTO_UI},
@@ -284,6 +284,14 @@ extern "system" fn allocate(
 extern "system" fn shutter(ui: usize) {
     let original: Shutter = unsafe { std::mem::transmute(SHUTTER.load(Ordering::Acquire)) };
     if let Some(capture) = CAPTURE.get() {
+        if photo_ui::game()
+            .and_then(|game| game.scene().map(|scene| (game, scene)))
+            .is_some_and(|(game, scene)| ui == scene + PHOTO_UI && game.photo_active(scene, true))
+            && !u32_at(ui + 0x74).is_some_and(|source| capture.ready_photo(source).is_some())
+        {
+            openvr_frame::notify_photo_loading();
+            return;
+        }
         capture.record_effects(ui);
     }
     unsafe { original(ui) };
@@ -418,6 +426,30 @@ extern "system" fn draw(
 }
 
 impl Capture {
+    fn ready_photo(&self, source: u32) -> Option<Stage> {
+        let private = self.photo.handle.load(Ordering::Acquire);
+        if source == 0
+            || private == 0
+            || private == source
+            || unsafe { (self.engine.ready)(private) } == 0
+        {
+            return None;
+        }
+        let source_count = self.engine.stage_count(source);
+        if source_count < 0 || source_count.checked_add(1) != Some(self.engine.stage_count(private))
+        {
+            return None;
+        }
+        let stage = self.engine.clean(private)?;
+        (self.engine.stage_enabled(stage) == 0
+            && self.engine.variable_index(private, DOF_VARIABLE).is_some()
+            && self
+                .engine
+                .variable_index(private, FLARE_VARIABLE)
+                .is_some())
+        .then_some(stage)
+    }
+
     fn photo_view(&self, view: View, caller: usize) -> Option<PhotoView> {
         if view.hmd == 0 || view.pose.is_null() {
             return None;
@@ -452,22 +484,7 @@ impl Capture {
             return None;
         }
         let lens = view.lens()?;
-        let candidate = self.photo.handle.load(Ordering::Acquire);
-        let source_count = self.engine.stage_count(view.pipeline);
-        let pipeline = if candidate != 0
-            && candidate != view.pipeline
-            && unsafe { (self.engine.ready)(candidate) } != 0
-            && source_count >= 0
-            && source_count + 1 == self.engine.stage_count(candidate)
-        {
-            candidate
-        } else {
-            view.pipeline
-        };
-        let stage = self.engine.clean(pipeline)?;
-        if self.engine.stage_enabled(stage) != 0 {
-            return None;
-        }
+        let stage = self.ready_photo(view.pipeline)?;
         let (settings, origin) = game.camera()?;
         let pose = origin.and_then(|origin| {
             let bytes = memory::read::<64>(view.pose.cast()).ok()?;
@@ -493,7 +510,7 @@ impl Capture {
         self.refresh_dispatch_work(&state, now);
         Some(PhotoView {
             lens,
-            pipeline,
+            pipeline: stage.pipeline,
             fov: settings.vertical_fov,
             aspect: self.size.aspect(),
             pose,
