@@ -63,6 +63,9 @@ fn main() -> io::Result<()> {
 }
 
 fn publish_assets(output: &Path, assets: Vec<Asset>) -> io::Result<()> {
+    // Normalize the complete ordinary Windows path before introducing the
+    // verbatim prefix from canonicalize; keep explicitly verbatim paths.
+    let output = std::path::absolute(output)?;
     let name = output
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected an output folder"))?;
@@ -158,6 +161,48 @@ mod tests {
         retry?;
         assert!(overwrite.is_err());
         assert_eq!(published?, b"c");
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_windows_aliases_do_not_publish_a_second_directory() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("nmsvr-render-alias-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let output = root.join("assets");
+        fs::create_dir(&output)?;
+        let guard = output.join("existing");
+        fs::write(&guard, b"keep")?;
+        let results = ["assets.", "assets "]
+            .map(|name| publish_assets(&root.join(name), vec![asset("unexpected", b"new")]));
+        let entries = fs::read_dir(&root)?.count();
+        let old = fs::read(&guard);
+        fs::remove_dir_all(&root)?;
+        assert!(results.iter().all(|result| {
+            result
+                .as_ref()
+                .is_err_and(|err| err.kind() == io::ErrorKind::AlreadyExists)
+        }));
+        assert_eq!(entries, 1);
+        assert_eq!(old?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn publication_refuses_a_destination_that_appears_after_staging() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("nmsvr-render-race-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let staged = root.join("staged");
+        let output = root.join("assets");
+        fs::create_dir(&staged)?;
+        fs::write(staged.join("data"), b"unpublished")?;
+        fs::create_dir(&output)?;
+        let result = publish_directory(&staged, &output);
+        let staged_contents = fs::read(staged.join("data"));
+        let count = fs::read_dir(&output)?.count();
+        fs::remove_dir_all(&root)?;
+        assert!(result.is_err());
+        assert_eq!(staged_contents?, b"unpublished");
+        assert_eq!(count, 0);
         Ok(())
     }
 }
