@@ -4,7 +4,7 @@ Windows Steam版の内部ビルド186923に対応します。
 
 すでに導入済みの場合は、撮影設定のバックアップと復元を含む更新手順に従ってください。 [更新の手順](#更新)
 
-ASI版から切り替えるときは、ゲームを終了してこのMODの `Binaries/scripts/NMSVR_FinePhotoMode.asi` をゲームフォルダーの外へ移し、以下の更新手順に進みます。別のMODが `Binaries/xinput9_1_0.dll` を使う環境ではASI版を利用できます。
+ASI版から切り替えるときは、ゲームを終了してこのMODの `Binaries/scripts/NMSVR_FinePhotoMode.asi` をゲームフォルダーの外へ移します。ASIローダーが `Binaries/xinput9_1_0.dll` を使っている場合は、ローダーを取り外すか、他のMODも動作する対応ファイル名に配置し直してから、以下の更新手順に進みます。
 
 ## 新規導入
 

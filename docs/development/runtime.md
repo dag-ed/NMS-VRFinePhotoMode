@@ -16,7 +16,7 @@ SteamのBuild ID、ゲーム内のバージョン表示、NMS.exeの内部ビル
 
 `asi` 機能を指定すると、XInput転送の代わりに、Ultimate ASI Loaderが呼び出す `InitializeASI` を公開する。VR起動時に同じ解像度更新処理を同期実行し、その後に撮影・入力・設定のワーカーを起動する。公開したコールバックが有効な間コードを保持するため、ASIモジュールはプロセス終了まで固定する。 [Ultimate ASI Loaderのプラグイン仕様](https://github.com/ThirteenAG/Ultimate-ASI-Loader/blob/v10.0.5/readme.md#writing-plugins) · [起動処理](../../rust/src/lib.rs)
 
-`./packaging/build.ps1 -Asi` は `dist/NMSVR_FinePhotoMode_ASI.zip` を生成する。セットアップは同じ撮影設定と素材を使い、`Binaries/scripts/NMSVR_FinePhotoMode.asi` を配置する。導入済みのローダーや他のプラグインを保護し、現在の起動方式とハッシュをセットアップ記録で照合する。従来のDLL版の記録も読み込める。 [ASI版の導入手順](../user/install-asi.md) · [セットアップ](../../rust/src/installer.rs)
+`./packaging/build.ps1 -Asi` は `dist/NMSVR_FinePhotoMode_ASI.zip` を生成する。Cargoの出力先をDLL版と分け、両方のセットアップとモジュールをそれぞれの出力先から収録する。セットアップは同じ撮影設定と素材を使い、`Binaries/scripts/NMSVR_FinePhotoMode.asi` を配置する。導入済みのローダーや他のプラグインを保護し、現在の起動方式とハッシュをセットアップ記録で照合する。フック登録は記録と同じ起動方式のモジュールだけが行う。従来のDLL版の記録も読み込める。 [ASI版の導入手順](../user/install-asi.md) · [セットアップ](../../rust/src/installer.rs)
 
 2026年11月30日、内部ビルド186923の隔離コピーで、Ultimate ASI Loader v10.0.5のx64版を `xinput9_1_0.dll` として起動し、同じローダーからNMS.rs v4.0.10のASI版と撮影MODを読み込んだ。ローダーの起動タイミングは既定値を使い、ログではNMS.exeの `AcquireSRWLockExclusive` 呼び出しから両プラグインが読み込まれた。NMS.rsの設定パイプから応答があり、ゲーム内メニューのフック登録も確認した。 [Ultimate ASI Loader v10.0.5](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/tag/v10.0.5) · [NMS.rs v4.0.10](https://github.com/skythebro/NMS.rs/releases/tag/v4.0.10)
 

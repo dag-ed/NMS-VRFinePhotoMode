@@ -93,9 +93,22 @@ struct Receipt {
 }
 
 impl Receipt {
+    fn for_load_method(package: &Path, load_method: LoadMethod) -> io::Result<Self> {
+        let receipt: Self =
+            serde_json::from_slice(&fs::read(package.join(RECEIPT))?).map_err(io::Error::other)?;
+        if receipt.load_method != load_method {
+            return Err(io::Error::other("Use the installed VR Photo Mode module"));
+        }
+        Ok(receipt)
+    }
+
     fn owns_module(&self, path: &Path, load_method: LoadMethod) -> bool {
         self.load_method == load_method && hash_file(path).is_ok_and(|hash| hash == self.proxy)
     }
+}
+
+pub(crate) fn verify_load_method(package: &Path, load_method: LoadMethod) -> io::Result<()> {
+    Receipt::for_load_method(package, load_method).map(|_| ())
 }
 
 fn checked_install_target(
@@ -178,11 +191,7 @@ pub(crate) fn prepare_resolution(executable: &Path, load_method: LoadMethod) -> 
 
     let previous = Size::parse(&fs::read_to_string(&dimensions)?)?;
     let desired = Settings::load(&config, executable, None)?.size;
-    let mut receipt: Receipt =
-        serde_json::from_slice(&fs::read(&receipt_path)?).map_err(io::Error::other)?;
-    if receipt.load_method != load_method {
-        return Err(io::Error::other("Use the installed VR Photo Mode module"));
-    }
+    let mut receipt = Receipt::for_load_method(&package, load_method)?;
     if previous == desired {
         return Ok(());
     }
@@ -573,6 +582,26 @@ mod tests {
         assert_eq!(receipt.load_method, LoadMethod::Proxy);
         let encoded = serde_json::to_value(receipt).unwrap();
         assert!(encoded.get("load_method").is_none());
+    }
+
+    #[test]
+    fn only_the_installed_module_can_start_the_runtime() -> io::Result<()> {
+        let package =
+            std::env::temp_dir().join(format!("nmsvr-load-method-{}", std::process::id()));
+        fs::create_dir(&package)?;
+        let receipt = package.join(RECEIPT);
+        fs::write(&receipt, r#"{"proxy":"abc","renderer":{}}"#)?;
+        assert!(verify_load_method(&package, LoadMethod::Proxy).is_ok());
+        assert!(verify_load_method(&package, LoadMethod::Asi).is_err());
+        fs::write(
+            &receipt,
+            r#"{"load_method":"asi","proxy":"abc","renderer":{}}"#,
+        )?;
+        assert!(verify_load_method(&package, LoadMethod::Asi).is_ok());
+        assert!(verify_load_method(&package, LoadMethod::Proxy).is_err());
+        fs::remove_file(receipt)?;
+        assert!(verify_load_method(&package, LoadMethod::Asi).is_err());
+        fs::remove_dir(package)
     }
 
     #[test]

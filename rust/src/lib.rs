@@ -151,8 +151,7 @@ pub extern "C" fn InitializeASI() {
     }
     // Ultimate ASI Loader invokes this synchronously during game startup.
     if let Err(error) = installer::prepare_resolution(&executable, LoadMethod::BUILD) {
-        debug_error("ASI photo preparation failed", &error);
-        return;
+        let _ = RESIZE_ERROR.set(error);
     }
     start_worker();
 }

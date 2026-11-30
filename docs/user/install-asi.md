@@ -20,6 +20,8 @@ Windows Steam版の内部ビルド186923が対象です。確認したローダ�
 
 ## 取り外しとDLL版への切り替え
 
-ゲームを終了し、撮影MODが配置した `Binaries/scripts/NMSVR_FinePhotoMode.asi` を取り外します。DLL版へ切り替える場合は、設定をバックアップしてDLL版ZIPを展開し、設定を戻してからDLL版の `Install.cmd` を実行します。撮影MODを完全に取り外す場合は `Binaries/NMSVR_FinePhotoMode_Rust` と `GAMEDATA/MODS/NMSVR_FinePhotoMode_Rust` も取り外します。
+ゲームを終了し、撮影MODが配置した `Binaries/scripts/NMSVR_FinePhotoMode.asi` を取り外します。撮影MODを完全に取り外す場合は `Binaries/NMSVR_FinePhotoMode_Rust` と `GAMEDATA/MODS/NMSVR_FinePhotoMode_Rust` も取り外します。
+
+DLL版へ切り替えるには、先に `Binaries/xinput9_1_0.dll` の配置先を空けます。ASIローダーがこの場所を使っている場合は、ローダーを取り外すか、他のMODも動作する対応ファイル名に配置し直してください。その後、設定をバックアップしてDLL版ZIPを展開し、設定を戻してから `Install.cmd` を実行します。
 
 配布ZIPにはMOD本体の `LICENSE` と、依存ライブラリのライセンスを収録した `licenses` フォルダーが入っています。
