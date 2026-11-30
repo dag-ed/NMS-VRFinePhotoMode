@@ -129,7 +129,7 @@ fn command(name: &str, attributes: &[(&str, &str)]) -> XMLNode {
     XMLNode::Element(element)
 }
 
-pub fn sized(data: &[u8], size: Size, base: bool) -> io::Result<Vec<u8>> {
+pub fn sized(data: &[u8], size: Size, base: bool, focus_scale: f32) -> io::Result<Vec<u8>> {
     let mut root = Element::parse(data).map_err(io::Error::other)?;
     stage(&mut root, CLEAN)?;
     let mut found_target = false;
@@ -153,7 +153,43 @@ pub fn sized(data: &[u8], size: Size, base: bool) -> io::Result<Vec<u8>> {
     if base {
         base_output(stage(&mut root, "Combine")?)?;
     }
+    if focus_scale < 1.0 {
+        let expected = Focus::MODES.len() * FOCUS_DISTANCES.len() * FOCUS_WIDTHS.len();
+        if scale_focus(stage(&mut root, "PostProcessResolve")?, focus_scale)? != expected {
+            return Err(invalid("Unexpected number of photo focus presets"));
+        }
+    }
     write_pipeline(&root)
+}
+
+const DOF_MATERIAL: &str = "materials/DepthOfField.material.mbin";
+const DOF_UNIFORM: &str = "gDoFParamsVec4";
+
+fn scale_focus(commands: &mut Element, scale: f32) -> io::Result<usize> {
+    let mut scaled = 0;
+    for command in commands
+        .children
+        .iter_mut()
+        .filter_map(XMLNode::as_mut_element)
+    {
+        if command.name == "SetUniform"
+            && attr(command, "material") == Some(DOF_MATERIAL)
+            && attr(command, "uniform") == Some(DOF_UNIFORM)
+        {
+            let value = command
+                .attributes
+                .get_mut("a")
+                .ok_or_else(|| invalid("Photo focus strength is missing"))?;
+            let strength = value.parse::<f32>().map_err(io::Error::other)?;
+            if !strength.is_finite() || strength < 0.0 {
+                return Err(invalid("Invalid photo focus strength"));
+            }
+            // The native circle of confusion is measured in pixels.
+            *value = (strength * scale).to_string();
+            scaled += 1;
+        }
+    }
+    Ok(scaled)
 }
 
 fn write_pipeline(root: &Element) -> io::Result<Vec<u8>> {
@@ -271,7 +307,6 @@ fn add_depth_of_field(root: &mut Element, desktop: &mut Element) -> io::Result<(
             ],
         ),
     ];
-    const MATERIAL: &str = "materials/DepthOfField.material.mbin";
     for mode in Focus::MODES {
         for distance in 0..FOCUS_DISTANCES.len() {
             for width in 0..FOCUS_WIDTHS.len() {
@@ -294,8 +329,8 @@ fn add_depth_of_field(root: &mut Element, desktop: &mut Element) -> io::Result<(
                     command(
                         "SetUniform",
                         &[
-                            ("material", MATERIAL),
-                            ("uniform", "gDoFParamsVec4"),
+                            ("material", DOF_MATERIAL),
+                            ("uniform", DOF_UNIFORM),
                             ("a", &a),
                             ("b", &b),
                             ("c", &c),
@@ -639,4 +674,36 @@ fn base_output(combine: &mut Element) -> io::Result<()> {
     commands.push(command("ColourMask", &[("channels", "RGBA")]));
     combine.children = commands;
     Ok(())
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_blur_scales_with_resolution_without_shifting_the_focus_plane() {
+        let mut commands = Element::parse(
+            br#"<Stage>
+               <SetUniform material="materials/DepthOfField.material.mbin" uniform="gDoFParamsVec4"
+                  a="0.45" b="9" c="7" d="2" />
+               <SetUniform material="materials/DepthOfField.material.mbin" uniform="gDoFParamsVec4"
+                  a="1" b="8.5" c="7.5" d="1" />
+               <SetUniform material="materials/Other.material.mbin" uniform="gOtherVec4" a="1" />
+             </Stage>"#
+                .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(scale_focus(&mut commands, 1.0 / 3.0).unwrap(), 2);
+        let rows: Vec<_> = commands
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .collect();
+        assert!((attr(rows[0], "a").unwrap().parse::<f32>().unwrap() - 0.15).abs() < 1e-6);
+        assert!((attr(rows[1], "a").unwrap().parse::<f32>().unwrap() - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!(attr(rows[1], "b"), Some("8.5"));
+        assert_eq!(attr(rows[1], "c"), Some("7.5"));
+        assert_eq!(attr(rows[1], "d"), Some("1"));
+        assert_eq!(attr(rows[2], "a"), Some("1"));
+    }
 }

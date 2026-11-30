@@ -53,6 +53,7 @@ impl Size {
 }
 
 pub const PHOTO_RESOURCE: &str = "PIPELINES/NMSVR_PHOTO.BIN";
+pub(crate) const PREVIEW_RESOURCE: &str = "PIPELINES/NMSVR_PHOTO_PREVIEW.BIN";
 pub const BASE_THUMBNAIL_RESOURCE: &str = "PIPELINES/NMSVR_BASE_THUMBNAIL.BIN";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]

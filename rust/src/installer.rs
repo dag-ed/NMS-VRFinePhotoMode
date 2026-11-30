@@ -17,9 +17,9 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    assets::{PHOTO_TEMPLATE, STOCK_PIPELINE, game_assets, sized_photo},
+    assets::{PHOTO_TEMPLATE, STOCK_PIPELINE, game_assets, sized_photo, sized_preview},
     game_build,
-    settings::{PHOTO_RESOURCE, Settings, Size},
+    settings::{PHOTO_RESOURCE, PREVIEW_RESOURCE, Settings, Size},
 };
 
 pub(crate) const PACKAGE: &str = "NMSVR_FinePhotoMode_Rust";
@@ -180,12 +180,18 @@ pub(crate) fn prepare_resolution(executable: &Path, load_method: LoadMethod) -> 
         .ok_or_else(|| io::Error::other("Missing game directory"))?;
     let renderer = game.join("GAMEDATA/MODS").join(PACKAGE);
     let photo_resource = renderer.join(PHOTO_RESOURCE);
+    let preview_resource = renderer.join(PREVIEW_RESOURCE);
     let dimensions = package.join(DIMENSIONS);
     let receipt_path = package.join(RECEIPT);
     let journal = package.join(RESIZE_JOURNAL);
     let transaction = Transaction {
         journal: &journal,
-        targets: &[&photo_resource, &dimensions, &receipt_path],
+        targets: &[
+            &photo_resource,
+            &dimensions,
+            &receipt_path,
+            &preview_resource,
+        ],
     };
     transaction.recover()?;
 
@@ -214,9 +220,29 @@ pub(crate) fn prepare_resolution(executable: &Path, load_method: LoadMethod) -> 
     receipt
         .renderer
         .insert(PHOTO_RESOURCE.into(), sha256(&photo));
+    let preview = if receipt.renderer.contains_key(Path::new(PREVIEW_RESOURCE)) {
+        let preview = sized_preview(&template, desired)?;
+        receipt
+            .renderer
+            .insert(PREVIEW_RESOURCE.into(), sha256(&preview));
+        Some(preview)
+    } else {
+        None
+    };
+    let transaction = if preview.is_some() {
+        transaction
+    } else {
+        Transaction {
+            targets: &transaction.targets[..3],
+            ..transaction
+        }
+    };
     transaction.run(|transaction| {
         fs::write(transaction.staged(0), photo)?;
         write_size(&transaction.staged(1), desired)?;
+        if let Some(preview) = preview {
+            fs::write(transaction.staged(3), preview)?;
+        }
         write_receipt(&transaction.staged(2), &receipt)
     })
 }
@@ -285,7 +311,12 @@ pub fn install(folder: &Path) -> io::Result<()> {
     };
     let resize = Transaction {
         journal: &package.join(RESIZE_JOURNAL),
-        targets: &[&renderer.join(PHOTO_RESOURCE), &dimensions, &receipt_path],
+        targets: &[
+            &renderer.join(PHOTO_RESOURCE),
+            &dimensions,
+            &receipt_path,
+            &renderer.join(PREVIEW_RESOURCE),
+        ],
     };
     let dll = recover_and_read_module(&package, &transaction, &resize, load_method)?;
 
@@ -747,7 +778,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the supported game and an installed staging directory"]
-    fn launch_resizes_only_the_photo_pipeline_and_caches_the_result() -> io::Result<()> {
+    fn launch_resizes_photo_and_preview_pipelines_and_caches_the_result() -> io::Result<()> {
         let temp = std::env::temp_dir().canonicalize()?;
         let root = temp.join(format!("nmsvr-rust-resize-{}", std::process::id()));
         fs::create_dir(&root)?;
@@ -775,9 +806,11 @@ mod tests {
         let template = fs::read(source.join(PHOTO_TEMPLATE))?;
         fs::write(renderer.join(PHOTO_TEMPLATE), &template)?;
         let original = Size::new(2560, 1440)?;
-        let desired = Size::new(1920, 1080)?;
+        let desired = Size::new(1600, 1200)?;
         let photo = renderer.join(PHOTO_RESOURCE);
+        let preview = renderer.join(PREVIEW_RESOURCE);
         fs::write(&photo, sized_photo(&template, original)?)?;
+        fs::write(&preview, sized_preview(&template, original)?)?;
         let load_method = LoadMethod::BUILD;
         let module_path = load_method.module_path(&binaries);
         fs::create_dir_all(module_path.parent().unwrap())?;
@@ -798,7 +831,7 @@ mod tests {
         let config = package.join(CONFIG);
         fs::write(
             &config,
-            r#"{"resolution_mode":"custom","width":1920,"height":1080,"vertical_fov":60}"#,
+            r#"{"resolution_mode":"custom","width":1600,"height":1200,"vertical_fov":60}"#,
         )?;
 
         assert!(prepare_resolution(&executable, load_method.other()).is_err());
@@ -806,6 +839,7 @@ mod tests {
         prepare_resolution(&executable, load_method)?;
         assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, desired);
         assert_eq!(fs::read(&photo)?, sized_photo(&template, desired)?);
+        assert_eq!(fs::read(&preview)?, sized_preview(&template, desired)?);
         assert_eq!(fs::read(renderer.join(STOCK_PIPELINE))?, stock);
         assert_eq!(fs::read(renderer.join(PHOTO_TEMPLATE))?, template);
         assert_eq!(fs::read(module_path)?, proxy);
@@ -821,8 +855,10 @@ mod tests {
         assert_eq!(updated.renderer, renderer_inventory(&renderer)?);
 
         let modified = fs::metadata(&photo)?.modified()?;
+        let preview_modified = fs::metadata(&preview)?.modified()?;
         prepare_resolution(&executable, load_method)?;
         assert_eq!(fs::metadata(&photo)?.modified()?, modified);
+        assert_eq!(fs::metadata(&preview)?.modified()?, preview_modified);
         assert!(!preparation_pending(&package)?);
 
         fs::write(
@@ -838,6 +874,10 @@ mod tests {
         assert_eq!(
             Size::parse(&fs::read_to_string(dimensions)?)?,
             Size::new(1600, 900)?
+        );
+        assert_eq!(
+            fs::read(&preview)?,
+            sized_preview(&template, Size::new(1600, 900)?)?
         );
         Ok(())
     }

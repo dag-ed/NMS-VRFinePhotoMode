@@ -6,13 +6,17 @@ use std::{
 
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
-use crate::{photo_lens::ROLL_RANGE, settings::PHOTO_FOV_RANGE};
+use crate::{
+    photo_lens::ROLL_RANGE,
+    settings::{PHOTO_FOV_RANGE, Size},
+};
 
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 288;
 const INVALID_HANDLE: i32 = 11;
 const DISTANCE: f32 = 2.0;
 static FRAME: Mutex<u64> = Mutex::new(0);
+static PREVIEW: Mutex<u64> = Mutex::new(0);
 
 #[repr(C)]
 struct Matrix([[f32; 4]; 3]);
@@ -197,6 +201,61 @@ fn destroy(overlay: &Overlay, handle: &mut u64) -> i32 {
         *handle = 0;
     }
     result
+}
+
+pub(crate) fn hide_preview() {
+    if let Ok(mut handle) = PREVIEW.lock()
+        && *handle != 0
+        && let Some(overlay) = unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }
+    {
+        destroy(overlay, &mut handle);
+    }
+}
+
+pub(crate) fn show_preview(size: Size, pixels: &mut [u8]) -> bool {
+    if pixels.len() != size.width() as usize * size.height() as usize * 4 {
+        return false;
+    }
+    let Some(overlay) = (unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }) else {
+        return false;
+    };
+    let Ok(mut handle) = PREVIEW.lock() else {
+        return false;
+    };
+    if *handle == 0 {
+        let mut upright = Matrix([
+            [1.0, 0.0, 0.0, 0.48],
+            [0.0, 1.0, 0.0, 0.12],
+            [0.0, 0.0, 1.0, -1.45],
+        ]);
+        let ok = unsafe {
+            (overlay.create)(
+                c"nms.vrphoto.preview".as_ptr(),
+                c"NMS photo preview".as_ptr(),
+                &mut *handle,
+            ) == 0
+                && (overlay.width)(*handle, 0.78_f32.min(0.55 * size.aspect())) == 0
+                && (overlay.transform)(*handle, 0, &mut upright) == 0
+        };
+        if !ok {
+            destroy(overlay, &mut handle);
+            return false;
+        }
+    }
+    let ok = unsafe {
+        (overlay.raw)(
+            *handle,
+            pixels.as_mut_ptr().cast(),
+            size.width(),
+            size.height(),
+            4,
+        ) == 0
+            && (overlay.show)(*handle) == 0
+    };
+    if !ok {
+        destroy(overlay, &mut handle);
+    }
+    ok
 }
 
 #[unsafe(no_mangle)]

@@ -13,6 +13,7 @@ mod pause;
 mod photo_capture;
 mod photo_lens;
 mod photo_menu;
+mod photo_preview;
 mod photo_ui;
 mod runtime;
 mod settings_ui;

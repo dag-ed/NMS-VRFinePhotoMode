@@ -28,6 +28,9 @@ use crate::{
 };
 
 use crate::game_build::edition_186923::capture::*;
+mod preview;
+use preview::Preview;
+pub(crate) use preview::preview_tick;
 
 type Allocate =
     unsafe extern "system" fn(usize, usize, i32, i32, usize, u8, usize, u32, usize) -> usize;
@@ -58,7 +61,7 @@ static DISPATCH: AtomicUsize = AtomicUsize::new(0);
 static SAVE: AtomicUsize = AtomicUsize::new(0);
 static READBACK: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
-    static THIS_DRAW: Cell<Option<ShotId>> = const { Cell::new(None) };
+    static THIS_DRAW: Cell<Option<DrawId>> = const { Cell::new(None) };
     static THIS_SAVE: Cell<Option<ShotId>> = const { Cell::new(None) };
 }
 
@@ -79,6 +82,7 @@ struct Capture {
     engine: Engine,
     photo: Resource,
     base_thumbnail: Resource,
+    preview: Preview,
     dispatch_work: AtomicBool,
     state: Mutex<State>,
 }
@@ -86,15 +90,18 @@ struct Capture {
 #[derive(Default)]
 struct State {
     shots: ShotLifecycle<DrawPlan, PhotoOptions>,
+    preview: preview::PreviewState,
     stage: PhotoStage,
     executing: bool,
 }
 
+#[derive(Clone, PartialEq)]
 struct PhotoEffects {
     address: Option<(String, String)>,
     vignette: u8,
 }
 
+#[derive(Clone, PartialEq)]
 struct PhotoOptions {
     effects: PhotoEffects,
     origin: Option<[f32; 3]>,
@@ -116,6 +123,12 @@ struct DrawPlan {
     stage: Stage,
     focus: i32,
     lens_flare: bool,
+}
+
+#[derive(Clone, Copy)]
+enum DrawId {
+    Photo(ShotId),
+    Preview(ShotId),
 }
 
 #[derive(Clone, Copy)]
@@ -213,30 +226,38 @@ pub(crate) fn prepare(base_thumbnail: bool) {
     } else {
         &capture.photo
     };
-    if resource.handle.load(Ordering::Acquire) != 0 {
-        return;
-    }
-    let Ok(mut retry_at) = resource.retry_at.try_lock() else {
-        return;
-    };
-    let now = Instant::now();
-    if resource.handle.load(Ordering::Acquire) != 0 || retry_at.is_some_and(|until| until > now) {
-        return;
-    }
-    *retry_at = Some(now + Duration::from_secs(5));
-
     let name = if base_thumbnail {
         c"PIPELINES/NMSVR_BASE_THUMBNAIL.BIN"
     } else {
         &capture.resource
     };
-    let mut handle = 0;
-    let mut scratch = [0u8; 64];
-    unsafe { (capture.engine.acquire)(&mut handle, 8, name.as_ptr(), 0, 0, scratch.as_mut_ptr()) };
-    resource.handle.store(handle, Ordering::Release);
+    capture.prepare_resource(resource, name);
+}
+
+impl Capture {
+    fn prepare_resource(&self, resource: &Resource, name: &std::ffi::CStr) {
+        if resource.handle.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let Ok(mut retry_at) = resource.retry_at.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if resource.handle.load(Ordering::Acquire) != 0 || retry_at.is_some_and(|until| until > now)
+        {
+            return;
+        }
+        *retry_at = Some(now + Duration::from_secs(5));
+
+        let mut handle = 0;
+        let mut scratch = [0u8; 64];
+        unsafe { (self.engine.acquire)(&mut handle, 8, name.as_ptr(), 0, 0, scratch.as_mut_ptr()) };
+        resource.handle.store(handle, Ordering::Release);
+    }
 }
 
 pub(crate) fn exit() {
+    preview::close();
     let Some(capture) = CAPTURE.get() else {
         return;
     };
@@ -324,10 +345,11 @@ struct OriginalLens {
 struct PhotoView {
     lens: OriginalLens,
     pipeline: u32,
+    target: u32,
     fov: f32,
     aspect: f32,
     pose: Option<Pose>,
-    shot: Option<ShotId>,
+    shot: Option<DrawId>,
 }
 
 impl View {
@@ -397,12 +419,22 @@ extern "system" fn draw(
             Some(PHOTO_RETURN | BASE_RETURN)
         )
     });
-    let adjusted = capture.and_then(|capture| capture.photo_view(view, caller - capture.base));
+    let preview_id = capture
+        .filter(|capture| caller - capture.base == PHOTO_RETURN)
+        .and_then(|_| preview::REQUEST.get());
+    let adjusted = capture.and_then(|capture| match preview_id {
+        Some(id) => capture.preview_view(view, id),
+        None => capture.photo_view(view, caller - capture.base),
+    });
+    if preview_id.is_some() && adjusted.is_none() {
+        return 0;
+    }
     let mut arguments = view;
     if let Some(photo) = &adjusted {
         arguments.fov = photo.fov;
         arguments.aspect = photo.aspect;
         arguments.pipeline = photo.pipeline;
+        arguments.target = photo.target;
         arguments.pose = photo
             .pose
             .as_ref()
@@ -431,7 +463,11 @@ extern "system" fn draw(
 
 impl Capture {
     fn ready_photo(&self, source: u32) -> Option<Stage> {
-        let private = self.photo.handle.load(Ordering::Acquire);
+        self.ready_resource(&self.photo, source)
+    }
+
+    fn ready_resource(&self, resource: &Resource, source: u32) -> Option<Stage> {
+        let private = resource.handle.load(Ordering::Acquire);
         if source == 0
             || private == 0
             || private == source
@@ -464,10 +500,10 @@ impl Capture {
             return None;
         }
         let mut state = self.state.lock().ok()?;
-        if state.stage.is_pending() {
-            return None;
-        }
         if caller == BASE_RETURN {
+            if state.stage.is_pending() {
+                return None;
+            }
             return self.base_view(
                 scene,
                 self.base_thumbnail.handle.load(Ordering::Acquire),
@@ -483,13 +519,7 @@ impl Capture {
         let texture = unsafe { (self.engine.resolve)(view.target, 0) };
         let options = state.shots.effects(scene, texture)?;
         let stage = self.ready_photo(view.pipeline)?;
-        let pose = options.origin.and_then(|origin| {
-            let bytes = memory::read::<64>(view.pose.cast()).ok()?;
-            let matrix = std::array::from_fn(|i| floats(&bytes[i * 16..i * 16 + 16]));
-            Pose(matrix)
-                .from_eye(origin)
-                .map(|pose| pose.rolled(options.roll))
-        });
+        let pose = adjusted_pose(view.pose, options);
         let fov = options.fov;
         let draw = DrawPlan {
             source: view.pipeline,
@@ -505,10 +535,11 @@ impl Capture {
         Some(PhotoView {
             lens,
             pipeline: stage.pipeline,
+            target: view.target,
             fov,
             aspect: self.size.aspect(),
             pose,
-            shot: Some(id),
+            shot: Some(DrawId::Photo(id)),
         })
     }
 
@@ -576,12 +607,21 @@ impl Capture {
         Some(PhotoView {
             lens,
             pipeline: private,
+            target: view.target,
             fov: projection.vertical_fov,
             aspect: projection.aspect,
             pose: None,
             shot: None,
         })
     }
+}
+
+fn adjusted_pose(pose: *const Pose, options: &PhotoOptions) -> Option<Pose> {
+    let bytes = memory::read::<64>(pose.cast()).ok()?;
+    let matrix = std::array::from_fn(|i| floats(&bytes[i * 16..i * 16 + 16]));
+    Pose(matrix)
+        .from_eye(options.origin.unwrap_or([0.0; 3]))
+        .map(|pose| pose.rolled(options.roll))
 }
 
 extern "system" fn submit(
@@ -602,7 +642,10 @@ extern "system" fn submit(
         && let Ok(mut state) = capture.state.lock()
     {
         let now = Instant::now();
-        state.shots.submit(id, now, context, ticket);
+        match id {
+            DrawId::Photo(id) => state.shots.submit(id, now, context, ticket),
+            DrawId::Preview(id) => state.preview.draw.submit(id, now, context, ticket),
+        }
         capture.refresh_dispatch_work(&state, now);
     }
     ticket
@@ -619,7 +662,10 @@ extern "system" fn dispatch(command: usize) {
     {
         let _ = state.stage.restore(&mut capture.engine.clone());
         state.executing = false;
-        state.shots.finish_dispatch(id, corrected);
+        match id {
+            DrawId::Photo(id) => state.shots.finish_dispatch(id, corrected),
+            DrawId::Preview(id) => state.preview.draw.finish_dispatch(id, corrected),
+        }
         capture.refresh_dispatch_work(&state, Instant::now());
     }
 }
@@ -627,11 +673,13 @@ extern "system" fn dispatch(command: usize) {
 impl Capture {
     // Every writer publishes this hint while holding state.
     fn refresh_dispatch_work(&self, state: &State, now: Instant) {
-        let pending = state.stage.is_pending() || state.shots.awaiting_dispatch(now);
+        let pending = state.stage.is_pending()
+            || state.shots.awaiting_dispatch(now)
+            || state.preview.draw.awaiting_dispatch(now);
         self.dispatch_work.store(pending, Ordering::Release);
     }
 
-    fn begin_dispatch(&self, command: usize) -> Option<(ShotId, bool)> {
+    fn begin_dispatch(&self, command: usize) -> Option<(DrawId, bool)> {
         if command == 0 || !self.dispatch_work.load(Ordering::Acquire) {
             return None;
         }
@@ -647,9 +695,18 @@ impl Capture {
         let drawing = (|| {
             let scene = photo_ui::game()?.scene()?;
             let bytes = memory::read::<8>(command.checked_add(8)? as *const u8).ok()?;
+            let ticket = u64::from_le_bytes(bytes);
             let (id, draw) = state
                 .shots
-                .begin_dispatch(scene, now, u64::from_le_bytes(bytes))?;
+                .begin_dispatch(scene, now, ticket)
+                .map(|(id, draw)| (DrawId::Photo(id), draw))
+                .or_else(|| {
+                    state
+                        .preview
+                        .draw
+                        .begin_dispatch(scene, now, ticket)
+                        .map(|(id, draw)| (DrawId::Preview(id), draw))
+                })?;
             let (source, stage) = (draw.source, draw.stage);
             let corrected = state
                 .stage
@@ -711,38 +768,34 @@ impl Capture {
         if texture == 0 {
             return false;
         }
-        let Some((settings, origin)) = game.camera() else {
+        let Some(options) = self.options(game, scene, ui) else {
             return false;
         };
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        state.shots.reserve(scene, ui, texture, options).is_some()
+    }
+
+    fn options(&self, game: &photo_ui::Game, scene: usize, ui: usize) -> Option<PhotoOptions> {
+        let (settings, origin) = game.camera()?;
         let address =
             if self.art.is_some() && game.menu_visible(ui) && settings.options.include_glyphs {
                 self.address(scene)
             } else {
                 None
             };
-        let effects = PhotoEffects {
-            address,
-            vignette: game.vignette_percent(ui).unwrap_or(0),
-        };
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        state
-            .shots
-            .reserve(
-                scene,
-                ui,
-                texture,
-                PhotoOptions {
-                    effects,
-                    origin,
-                    fov: settings.vertical_fov,
-                    roll: photo_lens::roll(),
-                    focus: photo_lens::focus().selector(),
-                    lens_flare: photo_lens::lens_flare(),
-                },
-            )
-            .is_some()
+        Some(PhotoOptions {
+            effects: PhotoEffects {
+                address,
+                vignette: game.vignette_percent(ui).unwrap_or(0),
+            },
+            origin,
+            fov: settings.vertical_fov,
+            roll: photo_lens::roll(),
+            focus: photo_lens::focus().selector(),
+            lens_flare: photo_lens::lens_flare(),
+        })
     }
 
     /// Only called from the verified stock save window, which owns the readback.
@@ -843,6 +896,8 @@ pub(crate) unsafe fn install(
         (BASE_RETURN, DRAW_FN),
         (SUBMIT_RETURN, SUBMIT_FN),
         (READBACK_RETURN, READBACK_FN),
+        (SCREENSHOT_QUEUE_RETURN, SCREENSHOT_QUEUE),
+        (QUEUE_SCREENSHOT_RETURN, QUEUE_SCREENSHOT),
     ] {
         let call = memory::read::<5>((base + after - 5) as *const u8)?;
         if call[0] != 0xe8
@@ -862,6 +917,10 @@ pub(crate) unsafe fn install(
         engine: unsafe { Engine::for_build(base) },
         photo: Resource::default(),
         base_thumbnail: Resource::default(),
+        preview: Preview::new(
+            size,
+            renderer.join(crate::settings::PREVIEW_RESOURCE).is_file(),
+        ),
         dispatch_work: AtomicBool::new(false),
         state: Mutex::new(State::default()),
     };

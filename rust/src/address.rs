@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use ab_glyph::{Font, FontVec, OutlinedGlyph, ScaleFont, point};
+use ab_glyph::{Font, FontArc, OutlinedGlyph, ScaleFont, point};
 use half::f16;
 use image::{GrayImage, Luma, imageops};
 
@@ -9,9 +9,9 @@ use crate::settings::Size;
 pub struct AddressArt {
     size: Size,
     icons: [GrayImage; 16],
-    latin: FontVec,
-    japanese: FontVec,
-    korean: FontVec,
+    latin: FontArc,
+    japanese: FontArc,
+    korean: FontArc,
 }
 
 impl AddressArt {
@@ -23,7 +23,7 @@ impl AddressArt {
             return Err(io::Error::other("Unexpected portal glyph atlas dimensions"));
         }
         let font = |name: &str| {
-            FontVec::try_from_vec(fs::read(folder.join(name))?).map_err(io::Error::other)
+            FontArc::try_from_vec(fs::read(folder.join(name))?).map_err(io::Error::other)
         };
         let cell = scaled(size, 32.0);
         let icons = std::array::from_fn(|index| {
@@ -37,6 +37,20 @@ impl AddressArt {
             japanese: font("japanesefont.ttf")?,
             korean: font("koreanfont.ttf")?,
         })
+    }
+
+    pub(crate) fn resized(&self, size: Size) -> Self {
+        let cell = scaled(size, 32.0);
+        Self {
+            size,
+            icons: self
+                .icons
+                .each_ref()
+                .map(|icon| imageops::resize(icon, cell, cell, imageops::FilterType::Lanczos3)),
+            latin: self.latin.clone(),
+            japanese: self.japanese.clone(),
+            korean: self.korean.clone(),
+        }
     }
 
     pub fn stamp(&self, pixels: &mut [u8], size: Size, glyphs: &str, label: &str) -> bool {
@@ -163,7 +177,7 @@ impl Stamp {
 
     pub(crate) fn blend_row(&self, y: u32, pixels: &mut [u8]) {
         let mask = &self.mask;
-        for (x, pixel) in (0..mask.width()).zip(pixels.chunks_exact_mut(8)) {
+        for (x, pixel) in (0..mask.width()).zip(pixels.as_chunks_mut::<8>().0) {
             let alpha = mask.get_pixel(x, y);
             let mut outer = 0;
             for dy in y.saturating_sub(1)..=(y + 1).min(mask.height() - 1) {

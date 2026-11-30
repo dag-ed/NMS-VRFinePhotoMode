@@ -3,4 +3,4 @@
 mod native;
 mod readback;
 
-pub(crate) use native::{exit, install, prepare};
+pub(crate) use native::{exit, install, prepare, preview_tick};

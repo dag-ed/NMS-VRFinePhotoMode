@@ -243,6 +243,7 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
     photo_capture::prepare(true);
     if matches!(integer(ui as usize + STATE), Some(1 | 2)) {
         photo_capture::prepare(false);
+        photo_capture::preview_tick(game, scene, ui as usize);
     }
     let now = Instant::now();
     let Ok(mut session) = game.session.lock() else {

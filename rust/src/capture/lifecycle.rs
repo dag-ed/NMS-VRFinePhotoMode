@@ -64,6 +64,10 @@ impl<D, E> Default for ShotLifecycle<D, E> {
 }
 
 impl<D: Copy, E> ShotLifecycle<D, E> {
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub(crate) fn reserve(
         &mut self,
         scene: usize,
