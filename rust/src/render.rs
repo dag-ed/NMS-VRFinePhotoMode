@@ -3,6 +3,7 @@ use std::io;
 use crate::settings::Size;
 
 pub const PHOTO_STAGE: &str = "PhotoCleanCapture";
+const UI_STAGES: [&str; 3] = ["UI", "NonSimulationUIClear", "NonSimulationUI"];
 const WEATHER_AND_WATER: [&str; 9] = [
     "WaterRenderer",
     "WaterState",
@@ -96,28 +97,32 @@ impl PhotoStage {
         source: u32,
         target: Stage,
     ) -> io::Result<()> {
+        let stage_count = scene.stage_count(target.pipeline);
         if self.is_pending()
             || source == target.pipeline
             || target.index < 0
-            || target.index >= scene.stage_count(target.pipeline)
+            || target.index >= stage_count
             || scene.stage_index(target.pipeline, PHOTO_STAGE) != Some(target.index)
             || scene.stage_enabled(target) != 0
         {
             return Err(io::Error::other("Cannot activate the selected photo stage"));
         }
-        let ui = scene
-            .stage_index(target.pipeline, "UI")
-            .filter(|index| (0..scene.stage_count(target.pipeline)).contains(index))
-            .map(|index| Stage {
-                pipeline: target.pipeline,
-                index,
-            })
-            .ok_or_else(|| io::Error::other("Missing private photo UI stage"))?;
+        let mut ui = [target; UI_STAGES.len()];
+        for (stage, name) in ui.iter_mut().zip(UI_STAGES) {
+            stage.index = scene
+                .stage_index(target.pipeline, name)
+                .filter(|index| (0..stage_count).contains(index))
+                .ok_or_else(|| io::Error::other(format!("Missing private photo stage {name}")))?;
+        }
         copy_capture_state(scene, source, target.pipeline, true)?;
         // Leaving Photo Mode can make the live menu visible before the queued draw.
-        scene.set_stage_enabled(ui, 0);
-        if scene.stage_enabled(ui) != 0 {
-            return Err(io::Error::other("Private photo UI stage is still enabled"));
+        for stage in ui {
+            if scene.stage_enabled(stage) != 0 {
+                scene.set_stage_enabled(stage, 0);
+                if scene.stage_enabled(stage) != 0 {
+                    return Err(io::Error::other("Private photo UI stage is still enabled"));
+                }
+            }
         }
         self.active = Some(target);
         scene.set_stage_enabled(target, 1);
@@ -182,18 +187,21 @@ mod tests {
     struct TestScene {
         source_vars: [i32; 9],
         destination_vars: [i32; 9],
-        stages: [i32; 3],
+        stages: [i32; 5],
         missing_var: Option<&'static str>,
         fail_stage_write: bool,
     }
     impl Scene for TestScene {
         fn stage_count(&self, pipeline: u32) -> i32 {
-            if pipeline == 1 { 2 } else { 3 }
+            if pipeline == 1 { 4 } else { 5 }
         }
         fn stage_index(&self, pipeline: u32, name: &str) -> Option<i32> {
             match (pipeline, name) {
-                (1 | 2, "UI") => Some(1),
-                (2, PHOTO_STAGE) => Some(2),
+                (2, PHOTO_STAGE) => Some(4),
+                (1 | 2, name) => UI_STAGES
+                    .iter()
+                    .position(|stage| *stage == name)
+                    .map(|i| i as i32 + 1),
                 _ => None,
             }
         }
@@ -205,7 +213,7 @@ mod tests {
             }
         }
         fn set_stage_enabled(&mut self, stage: Stage, value: i32) {
-            if stage.index != 2 || !self.fail_stage_write {
+            if stage.index != 4 || !self.fail_stage_write {
                 self.stages[stage.index as usize] = value;
             }
         }
@@ -239,24 +247,14 @@ mod tests {
         let mut activation = PhotoStage::default();
         let target = Stage {
             pipeline: 2,
-            index: 2,
+            index: 4,
         };
         activation.activate(&mut scene, 1, target).unwrap();
         assert_eq!(scene.destination_vars, scene.source_vars);
-        assert_eq!(
-            scene.stage_enabled(Stage {
-                pipeline: 1,
-                index: 1
-            }),
-            1
-        );
-        assert_eq!(
-            scene.stage_enabled(Stage {
-                pipeline: 2,
-                index: 1
-            }),
-            0
-        );
+        for index in 1..=3 {
+            assert_eq!(scene.stage_enabled(Stage { pipeline: 1, index }), 1);
+            assert_eq!(scene.stage_enabled(Stage { pipeline: 2, index }), 0);
+        }
         assert!(activation.is_pending());
         assert!(activation.activate(&mut scene, 1, target).is_err());
         scene.fail_stage_write = true;
@@ -287,14 +285,14 @@ mod tests {
                     1,
                     Stage {
                         pipeline: 2,
-                        index: 2
+                        index: 4
                     }
                 )
                 .is_err()
         );
         assert!(!activation.is_pending());
         assert_eq!(scene.destination_vars, [0; 9]);
-        assert_eq!(scene.stages, [0; 3]);
+        assert_eq!(scene.stages, [0; 5]);
     }
 
     #[test]
