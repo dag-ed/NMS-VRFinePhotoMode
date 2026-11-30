@@ -1,25 +1,33 @@
-# No Man’s Sky VR Photo Mode Rust版
+# No Man’s Sky VR Photo Mode の導入
 
-Windows Steam版の内部ビルド186923に対応します。セットアップとゲーム内処理はネイティブで動作します。Steam Frameで長押しによる入場とゲーム内撮影を確認済みです。
+Windows Steam版の内部ビルド186923に対応します。
+
+すでに導入済みの場合は、撮影設定のバックアップと復元を含む更新手順に従ってください。 [更新の手順](#更新)
 
 ## 新規導入
 
 1. ゲームを終了し、Steamでローカルファイルを開きます。
 2. ZIP内の `NMSVR_FinePhotoMode_Rust` フォルダーを `NMS.exe` がある `Binaries` へ展開します。
 3. フォルダー内の `Install.cmd` を実行します。必要な描画素材とグリフをインストール済みのゲームから生成し、起動DLLを配置します。
-4. Steamの「プレイ」からVRで起動します。Pythonや追加のSteam起動オプションは不要です。
+4. Steamの「プレイ」からVRで起動します。
 
-## 旧DLL版からの移行
+## 更新
 
-1. ゲームを終了し、旧DLL版の `Binaries/NMSVR_FinePhotoMode_DLL/vr_photo/photo_settings.json` を保存します。
-2. 旧DLL版が配置した `Binaries/xinput9_1_0.dll` と `GAMEDATA/MODS/NMSVR_FinePhotoMode_DLL` をゲームフォルダーの外に退避します。他のMODが同名のDLLを使用している場合は、既存のDLLを保護するためにセットアップが停止します。
-3. Rust版のZIPを展開し、保存した設定ファイルをRust版フォルダーの `vr_photo/photo_settings.json` に戻してから `Install.cmd` を実行します。
+1. ゲームを終了し、現在の `Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json` を展開先とは別の場所へコピーします。コピーはセットアップが成功するまで残します。
+2. 更新ZIP内の `NMSVR_FinePhotoMode_Rust` を `Binaries` に上書き展開し、保存しておいた設定ファイルを元の場所に戻します。
+3. `Install.cmd` を実行します。途中で中断した場合は、ゲームを閉じて再実行してください。
 
-## Rust版の更新
+セットアップが `photo-proxy.sha256` の読み取りエラーやチェックサムの不一致を報告した場合は、先に設定のコピーを確認します。コピーがなく現在の設定ファイルがある場合は、展開前に別の場所へコピーしてください。その後、同じ配布ZIPから一式を展開し直し、コピーがあれば設定を元の場所に再度戻してから `Install.cmd` を実行します。同名のDLLを使う別のMODがある場合は、既存のDLLを保護するためにセットアップが停止します。
 
-配布ZIPの `photo-proxy.dll` と `photo-proxy.sha256` は同じZIPから展開してください。セットアップは中断した更新を先に復旧し、新しいDLLのSHA-256を照合します。チェックサムが欠けているか一致しない場合は差し替え前に終了するので、ZIP一式を展開し直してください。
+### 旧DLL版から更新する場合
 
-ゲームを終了し、現在の `vr_photo/photo_settings.json` を保存してから同じフォルダーに更新ZIPを展開します。保存した設定を戻して `Install.cmd` を再実行してください。途中で中断した場合も、ゲームを閉じてセットアップを再実行します。
+ゲームを終了し、`Binaries/NMSVR_FinePhotoMode_DLL/vr_photo/photo_settings.json` を保存します。旧版が配置した `Binaries/xinput9_1_0.dll` と `GAMEDATA/MODS/NMSVR_FinePhotoMode_DLL` をゲームフォルダーの外に退避してから新しいZIPを展開し、設定を `Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json` に戻して `Install.cmd` を実行します。
+
+### 旧ランチャー版から更新する場合
+
+1. ゲームを終了し、旧ランチャーの展開先にある `vr_photo/photo_settings.json` を保存します。
+2. Steamのゲームプロパティで、このMODの旧ランチャーを指定した起動オプションを外します。`GAMEDATA/MODS/NMSVR_PhotoStockEffects_186686` が残っている場合は、ゲームフォルダーの外に退避します。
+3. 新しいZIPを展開し、保存した設定を `Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/photo_settings.json` に戻してから `Install.cmd` を実行します。
 
 ## 撮影と設定
 
