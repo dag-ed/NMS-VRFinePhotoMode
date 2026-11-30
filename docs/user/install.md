@@ -23,6 +23,8 @@ Windows Steam版の内部ビルド186923に対応します。セットアップ�
 
 ゲーム内のフォトモードと基地コンピューターのシャッターを使います。`vr_photo/photo_settings.json` で解像度、画角、撮影枠、グリフ、長押しを調整できます。解像度を変更した場合は、次回のVR起動時に必要な描画素材が自動で更新されます。項目ごとの反映方法と設定例は [操作と設定](Photo-Settings.md) を参照してください。
 
+撮影用の描画処理を準備中というSteamVRの通知が出たら、少し待ってから再度シャッターを押してください。
+
 ## 取り外し
 
 ゲームを終了し、このセットアップが配置した `Binaries/xinput9_1_0.dll`、`Binaries/NMSVR_FinePhotoMode_Rust`、`GAMEDATA/MODS/NMSVR_FinePhotoMode_Rust` を取り外します。旧版へ戻す場合は、退避した旧版のファイルを元の場所に戻します。
