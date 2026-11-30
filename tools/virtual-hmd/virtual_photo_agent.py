@@ -1,0 +1,265 @@
+"""JSON-lines observer and operator for an isolated No Man's Sky virtual HMD."""
+
+import argparse
+from contextlib import ExitStack
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic, sleep
+import unicodedata
+
+
+TOOLS = Path(__file__).resolve().parent
+DEFAULT_MAX_FRAME_AGE = 30.0
+POLL_INTERVAL = 0.25
+WINDOWS_POWERSHELL = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+
+
+def normalized(text):
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def find_terms(lines, terms):
+    matches = {}
+    for term in terms:
+        text = normalized(term)
+        found = next((line for line in lines if text in normalized(line["text"])), None)
+        if found is not None:
+            matches[term] = found
+    return matches
+
+
+def number(value, minimum, maximum):
+    if type(value) not in (int, float) or not minimum <= value <= maximum or not math.isfinite(value):
+        raise ValueError(f"expected a finite number from {minimum} to {maximum}")
+    return str(value)
+
+
+def controller_args(request):
+    side = request.get("side")
+    if side not in ("head", "left", "right"):
+        raise ValueError("select head, left or right")
+    if request.keys() - {"op", "frame", "side", "aim", "angles", "position", "press", "joystick", "seconds"}:
+        raise ValueError("unknown controller argument")
+    if "aim" in request and "angles" in request:
+        raise ValueError("select aim or angles")
+    if side == "head" and request.keys() & {"aim", "press", "joystick", "seconds"}:
+        raise ValueError("head motion accepts only position and angles")
+    args = [side]
+    for name, size, limit in (("aim", 2, 360), ("angles", 3, 360), ("position", 3, 5), ("joystick", 2, 1)):
+        if name in request:
+            values = request[name]
+            if not isinstance(values, list) or len(values) != size:
+                raise ValueError(f"{name} needs {size} values")
+            args.extend([f"--{name}", *(number(v, -limit, limit) for v in values)])
+    if "press" in request:
+        button = request["press"]
+        if button not in ("trigger", "grip", "first", "second", "stick"):
+            raise ValueError("unknown button")
+        args.extend(["--press", button])
+    if len(args) == 1:
+        raise ValueError("no controller action specified")
+    if "seconds" in request:
+        if not request.keys() & {"press", "joystick"}:
+            raise ValueError("seconds requires a button or joystick")
+        args.extend(["--seconds", number(request["seconds"], 0.05, 3)])
+    return args
+
+
+class Agent:
+    def __init__(self, mirror, ocr, send_input, clock=monotonic):
+        self.mirror = mirror
+        self.ocr = ocr
+        self.send_input = send_input
+        self.clock = clock
+        self.sequence = 0
+        self.last_observation = None
+
+    def handle(self, request):
+        if not isinstance(request, dict):
+            raise ValueError("expected one JSON object per line")
+        if request.get("op") == "observe":
+            return self.observe(request)
+        if request.get("op") == "act":
+            return self.act(request)
+        raise ValueError("select observe or act")
+
+    def observe(self, request):
+        terms = request.get("terms", [])
+        if (not isinstance(terms, list) or len(terms) > 20
+                or not all(isinstance(term, str) and normalized(term) and len(term) <= 100 for term in terms)):
+            raise ValueError("terms must contain at most 20 short nonempty strings")
+        timeout = float(number(request.get("timeout", 0), 0, 15))
+        self.last_observation = None
+        started = self.clock()
+        deadline = started + timeout
+        while True:
+            frame_time = self.clock()
+            state = self.mirror.request("capture")
+            if not state["active"] or state["dashboard"]:
+                return state | {"frame": None}
+            capture_ms = round((self.clock() - frame_time) * 1000)
+            recognized = self.ocr(state.get("image"))
+            lines = recognized["lines"]
+            matches = find_terms(lines, terms)
+            matched = len(matches) == len(set(terms))
+            if matched or self.clock() >= deadline:
+                self.sequence += 1
+                self.last_observation = (self.sequence, frame_time)
+                return state | {"frame": self.sequence, "matches": matches, "matched": matched,
+                                "lines": lines, "capture_ms": capture_ms, "ocr_ms": recognized["ocr_ms"],
+                                "frame_ms": round((self.clock() - frame_time) * 1000),
+                                "wait_ms": round((self.clock() - started) * 1000)}
+            sleep(max(0, min(POLL_INTERVAL - (self.clock() - frame_time), deadline - self.clock())))
+
+    def act(self, request):
+        frame = request.get("frame")
+        if (self.last_observation is None or type(frame) is not int or frame != self.last_observation[0]
+                or self.clock() - self.last_observation[1] > DEFAULT_MAX_FRAME_AGE):
+            raise ValueError("a fresh observation is required")
+        args = controller_args(request)
+        self.last_observation = None
+        state = self.mirror.request("focus")
+        if not state["active"] or state["dashboard"]:
+            raise ValueError("game lost focus or the SteamVR dashboard is visible")
+        self.send_input(args)
+        return {"sent": True}
+
+
+class Worker:
+    def __init__(self, command, env=None):
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        text=True, encoding="utf-8", env=env)
+        self.responses = queue.Queue()
+        Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.process.stdout:
+            self.responses.put(line)
+        self.responses.put(None)
+
+    def request(self, value):
+        self.process.stdin.write(json.dumps(value, ensure_ascii=False) + "\n")
+        self.process.stdin.flush()
+        try:
+            line = self.responses.get(timeout=6)
+        except queue.Empty as exc:
+            self.process.terminate()
+            raise ValueError("worker timed out") from exc
+        if line is None:
+            raise ValueError("worker stopped")
+        response = json.loads(line)
+        if "error" in response:
+            raise ValueError(response["error"])
+        return response
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            self.process.wait()
+        self.process.stdout.close()
+
+
+class Mirror:
+    def __init__(self, worker, image):
+        self.worker = worker
+        self.image = image
+
+    def request(self, operation):
+        result = self.worker.request(operation)
+        if operation == "capture" and result["active"] and not result["dashboard"]:
+            result["image"] = str(self.image)
+        return result
+
+
+def processes():
+    script = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
+              "Get-Process -Name NMS,vrserver -ErrorAction SilentlyContinue | "
+              "Select-Object ProcessName,Id,Path | ConvertTo-Json -Compress")
+    result = subprocess.run([str(WINDOWS_POWERSHELL), "-NoProfile", "-Command", script],
+                            capture_output=True, encoding="utf-8", check=True, timeout=6)
+    items = json.loads(result.stdout or "[]")
+    if isinstance(items, dict):
+        items = [items]
+    return items
+
+
+def verify_session(registry, game_exe):
+    run = registry.resolve(strict=True).parent
+    game_exe = game_exe.resolve(strict=True)
+    if game_exe.parts[-2:] != ("Binaries", "NMS.exe") or "steamapps" in {part.casefold() for part in game_exe.parts}:
+        raise ValueError("use a copied Binaries/NMS.exe outside the Steam library")
+    if registry.name != "openvrpaths.vrpath":
+        raise ValueError("use the registry produced by Prepare-VirtualPhoto.ps1")
+    paths = json.loads(registry.read_text(encoding="utf-8-sig"))
+    for field, name in (("config", "config"), ("log", "logs"), ("external_drivers", "photohands")):
+        expected = run / name
+        if paths.get(field) is None or [Path(p).resolve() for p in paths[field]] != [expected]:
+            raise ValueError(f"unexpected isolated SteamVR {field} path")
+    settings = json.loads((run / "config/steamvr.vrsettings").read_text(encoding="utf-8-sig"))
+    if (settings.get("steamvr", {}).get("forcedDriver") != "photohands"
+            or settings.get("driver_vrlink", {}).get("enable") is not False):
+        raise ValueError("expected the isolated photohands driver with Steam Link disabled")
+    all_processes = processes()
+    servers = [p for p in all_processes if p["ProcessName"] == "vrserver"]
+    games = [p for p in all_processes if p["ProcessName"] == "NMS"]
+    if (len(servers) != 1 or len(games) != 1 or not games[0]["Path"]
+            or Path(games[0]["Path"]).resolve() != game_exe):
+        raise ValueError("expected the specified virtual test game and one SteamVR server")
+    log = (run / "logs/vrserver.txt").read_text(encoding="utf-8", errors="replace")
+    start = list(re.finditer(rf"startup with PID={servers[0]['Id']}, config=(.+?), runtime=", log))
+    if not start or Path(start[-1][1]).resolve() != run / "config" or "NMSPhotoHmd" not in log[start[-1].start():]:
+        raise ValueError("the active SteamVR server did not register this virtual HMD")
+    return games[0]["Id"], (run / "hands.txt").resolve(strict=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--language", default="ja")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--image", type=Path, help="recognize a saved image and exit")
+    mode.add_argument("--registry", type=Path, help="run against this prepared virtual HMD")
+    parser.add_argument("--game-exe", type=Path, help="isolated NMS executable for live mode")
+    parser.add_argument("--mirror", type=Path, help="compiled mirror worker for live mode")
+    args = parser.parse_args()
+    if args.registry and not (args.game_exe and args.mirror):
+        parser.error("live mode requires --game-exe and --mirror")
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    with ExitStack() as stack:
+        ocr = Worker([str(WINDOWS_POWERSHELL), "-NoProfile", "-ExecutionPolicy", "RemoteSigned",
+                      "-File", str(TOOLS / "Read-VirtualPhotoFrame.ps1"), args.language])
+        stack.callback(ocr.close)
+        if args.image:
+            print(json.dumps(ocr.request(str(args.image.resolve(strict=True))), ensure_ascii=False))
+            return
+        pid, hands = verify_session(args.registry, args.game_exe)
+        artifact_dir = Path(stack.enter_context(TemporaryDirectory(prefix="photo-agent-", dir=args.registry.parent)))
+        eye = artifact_dir / "latest.bmp"
+        env = os.environ | {"VR_PATHREG_OVERRIDE": str(args.registry.resolve()), "NMS_PHOTO_TEST_HANDS": str(hands)}
+        raw_mirror = Worker([str(args.mirror.resolve(strict=True)), str(pid), str(eye.resolve())], env)
+        stack.callback(raw_mirror.close)
+        agent = Agent(Mirror(raw_mirror, eye), ocr.request,
+                      lambda values: subprocess.run([sys.executable, str(TOOLS / "set_test_hand.py"),
+                                                     "--state-file", str(hands), *values], check=True,
+                                                    stdout=subprocess.DEVNULL))
+        for line in sys.stdin:
+            try:
+                result = agent.handle(json.loads(line))
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                result = {"error": str(exc)}
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()

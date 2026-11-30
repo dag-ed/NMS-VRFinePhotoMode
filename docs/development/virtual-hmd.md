@@ -72,6 +72,46 @@ py -3.13 $control --state-file $handState right --aim 14 10.6 --press trigger --
 
 Quest Touchの標準設定では、左の `second` を0.7秒程度押して離すとフォトモードに入る。そこで仮想右トリガーでゲーム内シャッターを操作する。割り当てを変更した場合は、実際の設定と画面の案内を確認して操作する。 [仮想入力のコマンド](../../tools/virtual-hmd/set_test_hand.py) · [撮影ショートカット](controls.md#フォトモードに直接入る長押し)
 
+## エージェントから画面を観測して操作する
+
+開発用の仮想HMDセッションでは、画面取得用と文字認識用のプロセスを再利用し、画面上の文字・位置・SteamVRダッシュボードの状態をJSONで受け取る。操作する側はその観測を確認し、対応する仮想コントローラーの方向やボタンを指定する。操作後は新しい観測で画面遷移を確認する。
+
+接続済みの仮想ドライバー、検証用のゲームプロセス、直前の観測を実行前に照合する。ゲームがフォーカスを失った場合、ダッシュボードが手前にある場合、観測が古い場合は入力を拒否する。ゲームを使わずに保存画像の文字認識も検証できる。
+
+### 準備と起動
+
+ミラーの取得には OpenVR SDK の `headers`、Windows x64 用の `openvr_api.lib` と `openvr_api.dll` が必要。x64のVisual Studio開発用PowerShellでビルドする。認識には開発用PythonとWindowsの文字認識言語パックを使う。既定の言語は日本語で、`--language` で変更できる。
+
+```powershell
+$mirror = ./tools/virtual-hmd/Build-VirtualPhotoMirror.ps1 `
+    -OpenVrInclude '<OpenVR SDK>/headers' `
+    -OpenVrLibrary '<OpenVR SDK>/lib/win64/openvr_api.lib' `
+    -OpenVrDll '<OpenVR SDK>/bin/win64/openvr_api.dll' `
+    -OutputDirectory './build/virtual-photo-mirror'
+py -3.13 ./tools/virtual-hmd/virtual_photo_agent.py `
+    --registry $test.Registry --game-exe '<検証用コピー>/Binaries/NMS.exe' --mirror $mirror
+```
+
+先に上記の手順で隔離SteamVRとコピーしたゲームを起動する。プロセスの標準入力に1行1件のJSONを送り、標準出力のJSONを読む。エージェントは入力を直列化する。`observe` は左目ミラーを取得し、視認できた文字とピクセル座標を返す。`terms` と `timeout` を指定すると、すべての語が見つかるか時間切れになるまで、0.25秒を目安に再取得する。各結果には取得・認識の所要時間が含まれる。
+
+```jsonl
+{"op":"observe","terms":["最新情報とアップデート情報"],"timeout":5}
+{"op":"act","frame":1,"side":"right","aim":[22,-1.4]}
+{"op":"observe"}
+{"op":"act","frame":2,"side":"right","press":"trigger","seconds":0.45}
+```
+
+`frame` は直前の応答に置き換える。未認識の文字は `matches` に入らない。観測を更新すると前の `frame` は失効し、取得から30秒経過した観測も使用できない。画像座標はミラー上の座標であり、ポインター角度は頭と手の姿勢を基準に指定する。向きを変えたあとに観測し直し、狙った項目のハイライトを見て押す。細い文字や図形の判定には応答の `image` を参照できる。一時画像は次の取得で上書きされる。
+
+### オフライン確認と計測
+
+```powershell
+py -3.13 ./tools/virtual-hmd/virtual_photo_agent.py --image '<保存済みの画面画像>'
+py -3.13 -m unittest discover -s tools/virtual-hmd
+```
+
+従来の手動検証で保存した画面23枚の間隔は中央値31.5秒、範囲13.5〜108.5秒だった。ゲームのロードや操作判断も含む値。保存済みの2268×2520画像を同じWindows OCRプロセスで認識した場合は、初回を除いた20回で中央値70ミリ秒、95パーセンタイル118ミリ秒だった。保存済みの仮想HMDタイトル画面で既知の日本語項目を識別し、その観測を使ってテスト用入力ファイルに右手の方向・トリガー入力を送るところまで確認した。ライブの画面取得時間とゲーム内の入力反映は別途測る。
+
 ## 出力の確認と後片付け
 
 - SteamVRのモニターまたは仮想画面はHMD側の表示を調べるために使う。保存結果はゲーム内シャッターのJPEGで確認する。黒帯や左右差を調べるときは、保存サイズに加えて背景・被写体・描画範囲を確認する。 [比較時に見る項目](verification.md#比較に使う画像とログ)

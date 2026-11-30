@@ -1,0 +1,83 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from virtual_photo_agent import Agent, DEFAULT_MAX_FRAME_AGE, find_terms, verify_session
+
+
+class VirtualPhotoAgentTests(unittest.TestCase):
+    def setUp(self):
+        self.mirror = Mock()
+        self.mirror.request.return_value = {"dashboard": False, "active": True}
+        self.ocr = Mock(return_value={"ocr_ms": 23, "lines": [{"text": "オプション", "box": [12, 15, 88, 22]}]})
+        self.input = Mock()
+        self.now = Mock(return_value=10.0)
+        self.agent = Agent(self.mirror, self.ocr, self.input, self.now)
+
+    def test_japanese_terms_match_without_ocr_inserted_spaces(self):
+        lines = [{"text": "フ ォ ト モ ー ド", "box": [1, 2, 3, 4]}]
+        self.assertEqual(find_terms(lines, ["フォトモード", "カメラ"]), {"フォトモード": lines[0]})
+
+    def test_one_action_requires_one_current_observation(self):
+        observed = self.agent.handle({"op": "observe", "terms": ["オプション"]})
+        self.assertEqual(observed["matches"]["オプション"]["box"], [12, 15, 88, 22])
+        command = {"op": "act", "frame": observed["frame"], "side": "right", "aim": [12, 4], "press": "trigger"}
+        self.agent.handle(command)
+        self.input.assert_called_once_with(["right", "--aim", "12", "4", "--press", "trigger"])
+        with self.assertRaisesRegex(ValueError, "fresh observation"):
+            self.agent.handle(command)
+
+    def test_aged_observation_and_changed_focus_do_not_send_input(self):
+        observed = self.agent.handle({"op": "observe"})
+        self.now.return_value += DEFAULT_MAX_FRAME_AGE + 1
+        command = {"op": "act", "frame": observed["frame"], "side": "right", "press": "trigger"}
+        with self.assertRaisesRegex(ValueError, "fresh observation"):
+            self.agent.handle(command)
+        observed = self.agent.handle({"op": "observe"})
+        self.mirror.request.return_value["dashboard"] = True
+        with self.assertRaisesRegex(ValueError, "dashboard"):
+            self.agent.handle(dict(command, frame=observed["frame"]))
+        self.input.assert_not_called()
+
+    def test_no_focused_game_returns_no_actionable_frame(self):
+        self.mirror.request.return_value["active"] = False
+        self.assertIsNone(self.agent.handle({"op": "observe"})["frame"])
+        self.ocr.assert_not_called()
+
+    def test_private_runtime_must_match_running_server_and_game(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            run = root / "vr"
+            fields = {field: [str(run / name)] for field, name in (
+                ("config", "config"), ("log", "logs"), ("external_drivers", "photohands"))}
+            for paths in fields.values():
+                Path(paths[0]).mkdir(parents=True)
+            registry = run / "openvrpaths.vrpath"
+            registry.write_text(json.dumps(fields), encoding="utf-8")
+            (run / "config/steamvr.vrsettings").write_text(json.dumps({
+                "steamvr": {"forcedDriver": "photohands"}, "driver_vrlink": {"enable": False},
+            }), encoding="utf-8")
+            (run / "logs/vrserver.txt").write_text(
+                f"startup with PID=44, config={run / 'config'}, runtime=steam\nRegistered NMSPhotoHmd\n", encoding="utf-8")
+            hands = run / "hands.txt"
+            hands.touch()
+            game = root / "test-game/Binaries/NMS.exe"
+            game.parent.mkdir(parents=True)
+            game.touch()
+            actual = [{"ProcessName": "NMS", "Id": 55, "Path": str(game)},
+                      {"ProcessName": "vrserver", "Id": 44}]
+            with patch("virtual_photo_agent.processes", return_value=actual):
+                self.assertEqual(verify_session(registry, game), (55, hands))
+                actual[1]["Id"] = 66
+                with self.assertRaisesRegex(ValueError, "did not register this virtual HMD"):
+                    verify_session(registry, game)
+
+    def test_unbounded_or_nonfinite_inputs_are_rejected(self):
+        observed = self.agent.handle({"op": "observe"})
+        command = {"op": "act", "frame": observed["frame"], "side": "right", "press": "trigger"}
+        for extra in ({"aim": [0, float("inf")]}, {"seconds": 100}, {"joystick": [2, 0]}):
+            with self.assertRaises(ValueError):
+                self.agent.handle(dict(command, **extra))
+        self.input.assert_not_called()
