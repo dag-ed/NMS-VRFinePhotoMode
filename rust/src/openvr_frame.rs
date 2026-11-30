@@ -34,12 +34,14 @@ struct Settings {
     get_int: unsafe extern "system" fn(*const c_char, *const c_char, *mut i32) -> i32,
 }
 
+type DestroyOverlay = unsafe extern "system" fn(u64) -> i32;
+
 #[repr(C)]
 struct Overlay {
     find_overlay: usize,
     create: unsafe extern "system" fn(*const c_char, *const c_char, *mut u64) -> i32,
     create_subview: usize,
-    destroy: unsafe extern "system" fn(u64) -> i32,
+    destroy: DestroyOverlay,
     // IVROverlay_028 has GetOverlayFlags before the color and alpha methods.
     before_texel_aspect: [usize; 14],
     texel_aspect: unsafe extern "system" fn(u64, f32) -> i32,
@@ -192,27 +194,38 @@ fn border() -> &'static [u32] {
     })
 }
 
-fn destroy(overlay: &Overlay, handle: &mut u64) -> i32 {
+fn destroy(destroy_overlay: DestroyOverlay, handle: &mut u64) -> i32 {
     if *handle == 0 {
         return 0;
     }
-    let result = unsafe { (overlay.destroy)(*handle) };
+    let result = unsafe { destroy_overlay(*handle) };
     if matches!(result, 0 | INVALID_HANDLE) {
         *handle = 0;
     }
     result
 }
 
-pub(crate) fn hide_preview() {
-    if let Ok(mut handle) = PREVIEW.lock()
-        && *handle != 0
-        && let Some(overlay) = unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }
-    {
-        destroy(overlay, &mut handle);
+pub(crate) fn hide_preview() -> bool {
+    let Ok(mut handle) = PREVIEW.lock() else {
+        return false;
+    };
+    if *handle == 0 {
+        return true;
     }
+    let Some(overlay) = (unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }) else {
+        return false;
+    };
+    matches!(destroy(overlay.destroy, &mut handle), 0 | INVALID_HANDLE)
 }
 
-pub(crate) fn show_preview(size: Size, pixels: &mut [u8]) -> bool {
+fn preview_geometry(size: Size, photo_aspect: f32) -> (f32, f32) {
+    (
+        0.78_f32.min(0.55 * photo_aspect),
+        photo_aspect / size.aspect(),
+    )
+}
+
+pub(crate) fn show_preview(size: Size, photo_aspect: f32, pixels: &mut [u8]) -> bool {
     if pixels.len() != size.width() as usize * size.height() as usize * 4 {
         return false;
     }
@@ -222,40 +235,52 @@ pub(crate) fn show_preview(size: Size, pixels: &mut [u8]) -> bool {
     let Ok(mut handle) = PREVIEW.lock() else {
         return false;
     };
-    if *handle == 0 {
-        let mut upright = Matrix([
-            [1.0, 0.0, 0.0, 0.48],
-            [0.0, 1.0, 0.0, 0.12],
-            [0.0, 0.0, 1.0, -1.45],
-        ]);
-        let ok = unsafe {
+    let new = *handle == 0;
+    if new {
+        let result = unsafe {
             (overlay.create)(
                 c"nms.vrphoto.preview".as_ptr(),
                 c"NMS photo preview".as_ptr(),
                 &mut *handle,
-            ) == 0
-                && (overlay.width)(*handle, 0.78_f32.min(0.55 * size.aspect())) == 0
-                && (overlay.transform)(*handle, 0, &mut upright) == 0
+            )
         };
-        if !ok {
-            destroy(overlay, &mut handle);
+        if result != 0 {
             return false;
         }
     }
-    let ok = unsafe {
+    let mut result = unsafe {
         (overlay.raw)(
             *handle,
             pixels.as_mut_ptr().cast(),
             size.width(),
             size.height(),
             4,
-        ) == 0
-            && (overlay.show)(*handle) == 0
+        )
     };
-    if !ok {
-        destroy(overlay, &mut handle);
+    if result == 0 && new {
+        let (width, texel_aspect) = preview_geometry(size, photo_aspect);
+        let mut upright = Matrix([
+            [1.0, 0.0, 0.0, 0.48],
+            [0.0, 1.0, 0.0, 0.12],
+            [0.0, 0.0, 1.0, -1.45],
+        ]);
+        unsafe {
+            result = (overlay.texel_aspect)(*handle, texel_aspect);
+            if result == 0 {
+                result = (overlay.width)(*handle, width);
+            }
+            if result == 0 {
+                result = (overlay.transform)(*handle, 0, &mut upright);
+            }
+        }
     }
-    ok
+    if result == 0 {
+        result = unsafe { (overlay.show)(*handle) };
+    }
+    if result != 0 {
+        destroy(overlay.destroy, &mut handle);
+    }
+    result == 0
 }
 
 #[unsafe(no_mangle)]
@@ -281,7 +306,7 @@ pub(crate) extern "C" fn hide_frame() -> i32 {
     let Some(overlay) = (unsafe { table::<Overlay>(c"FnTable:IVROverlay_028") }) else {
         return -1;
     };
-    destroy(overlay, &mut handle)
+    destroy(overlay.destroy, &mut handle)
 }
 
 #[unsafe(no_mangle)]
@@ -347,7 +372,7 @@ pub(crate) unsafe extern "C" fn show_frame(
         result
     };
     if result != 0 {
-        destroy(overlay, &mut handle);
+        destroy(overlay.destroy, &mut handle);
     }
     result
 }
@@ -355,6 +380,31 @@ pub(crate) unsafe extern "C" fn show_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_panel_preserves_the_photo_aspect_after_raster_rounding() {
+        let photo = Size::new(48, 8192).unwrap();
+        let raster = crate::photo_preview::preview_size(photo);
+        assert_ne!(photo.aspect(), raster.aspect());
+        let (width, texel_aspect) = preview_geometry(raster, photo.aspect());
+        assert!((raster.aspect() * texel_aspect - photo.aspect()).abs() < 1e-6);
+        assert!((width / photo.aspect() - 0.55).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transient_overlay_close_keeps_the_handle_for_retry() {
+        extern "system" fn unavailable(_: u64) -> i32 {
+            24
+        }
+        extern "system" fn destroyed(_: u64) -> i32 {
+            0
+        }
+        let mut handle = 31;
+        assert_eq!(destroy(unavailable, &mut handle), 24);
+        assert_eq!(handle, 31);
+        assert_eq!(destroy(destroyed, &mut handle), 0);
+        assert_eq!(handle, 0);
+    }
 
     #[test]
     fn openvr_table_slots_match_valve_system_026_settings_003_and_overlay_028() {

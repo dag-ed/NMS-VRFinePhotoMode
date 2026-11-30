@@ -131,6 +131,11 @@ enum DrawId {
     Preview(ShotId),
 }
 
+enum RenderCompletion {
+    Draw(DrawId, bool),
+    EarlyPreview(ShotId, u64),
+}
+
 #[derive(Clone, Copy)]
 struct Engine {
     find_stage: Find,
@@ -656,15 +661,22 @@ extern "system" fn dispatch(command: usize) {
     let capture = CAPTURE.get();
     let drawing = capture.and_then(|capture| capture.begin_dispatch(command));
     unsafe { original(command) };
-    if let Some((id, corrected)) = drawing
+    if let Some(completion) = drawing
         && let Some(capture) = capture
         && let Ok(mut state) = capture.state.lock()
     {
-        let _ = state.stage.restore(&mut capture.engine.clone());
-        state.executing = false;
-        match id {
-            DrawId::Photo(id) => state.shots.finish_dispatch(id, corrected),
-            DrawId::Preview(id) => state.preview.draw.finish_dispatch(id, corrected),
+        match completion {
+            RenderCompletion::Draw(id, corrected) => {
+                let _ = state.stage.restore(&mut capture.engine.clone());
+                state.executing = false;
+                match id {
+                    DrawId::Photo(id) => state.shots.finish_dispatch(id, corrected),
+                    DrawId::Preview(id) => state.preview.draw.finish_dispatch(id, corrected),
+                }
+            }
+            RenderCompletion::EarlyPreview(id, ticket) => {
+                state.preview.draw.finish_early_dispatch(id, ticket);
+            }
         }
         capture.refresh_dispatch_work(&state, Instant::now());
     }
@@ -675,11 +687,12 @@ impl Capture {
     fn refresh_dispatch_work(&self, state: &State, now: Instant) {
         let pending = state.stage.is_pending()
             || state.shots.awaiting_dispatch(now)
-            || state.preview.draw.awaiting_dispatch(now);
+            || state.preview.draw.awaiting_dispatch(now)
+            || state.preview.draw.awaiting_uncorrected_dispatch();
         self.dispatch_work.store(pending, Ordering::Release);
     }
 
-    fn begin_dispatch(&self, command: usize) -> Option<(DrawId, bool)> {
+    fn begin_dispatch(&self, command: usize) -> Option<RenderCompletion> {
         if command == 0 || !self.dispatch_work.load(Ordering::Acquire) {
             return None;
         }
@@ -693,27 +706,38 @@ impl Capture {
         }
         let now = Instant::now();
         let drawing = (|| {
-            let scene = photo_ui::game()?.scene()?;
             let bytes = memory::read::<8>(command.checked_add(8)? as *const u8).ok()?;
             let ticket = u64::from_le_bytes(bytes);
-            let (id, draw) = state
-                .shots
-                .begin_dispatch(scene, now, ticket)
-                .map(|(id, draw)| (DrawId::Photo(id), draw))
-                .or_else(|| {
+            let adjusted = photo_ui::game()
+                .and_then(photo_ui::Game::scene)
+                .and_then(|scene| {
                     state
-                        .preview
-                        .draw
+                        .shots
                         .begin_dispatch(scene, now, ticket)
-                        .map(|(id, draw)| (DrawId::Preview(id), draw))
-                })?;
+                        .map(|(id, draw)| (DrawId::Photo(id), draw))
+                        .or_else(|| {
+                            state
+                                .preview
+                                .draw
+                                .begin_dispatch(scene, now, ticket)
+                                .map(|(id, draw)| (DrawId::Preview(id), draw))
+                        })
+                });
+            let Some((id, draw)) = adjusted else {
+                if let Some(id) = state.preview.draw.begin_uncorrected_dispatch(ticket) {
+                    state.executing = true;
+                    return Some(RenderCompletion::Draw(DrawId::Preview(id), false));
+                }
+                let id = state.preview.draw.observe_early_dispatch(ticket)?;
+                return Some(RenderCompletion::EarlyPreview(id, ticket));
+            };
             let (source, stage) = (draw.source, draw.stage);
             let corrected = state
                 .stage
                 .activate(&mut engine, source, stage, draw.focus, draw.lens_flare)
                 .is_ok();
             state.executing = corrected;
-            Some((id, corrected))
+            Some(RenderCompletion::Draw(id, corrected))
         })();
         self.refresh_dispatch_work(&state, now);
         drawing

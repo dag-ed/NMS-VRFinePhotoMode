@@ -7,8 +7,6 @@ use half::f16;
 
 thread_local! {
     pub(super) static REQUEST: Cell<Option<PreviewId>> = const { Cell::new(None) };
-    static DISPLAYING: Cell<bool> = const { Cell::new(false) };
-    static RECOVER_AFTER: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 static SCREENSHOT_UPDATE: AtomicUsize = AtomicUsize::new(0);
@@ -20,6 +18,9 @@ pub(super) struct Preview {
     resource: Resource,
     target: AtomicU32,
     art: OnceLock<Option<AddressArt>>,
+    displaying: AtomicBool,
+    needs_hide: AtomicBool,
+    queue_work: AtomicBool,
 }
 
 #[derive(Default)]
@@ -44,6 +45,14 @@ struct Job {
     scene: usize,
     texture: usize,
     pose: Pose,
+    slot: Option<QueueSlot>,
+    recovering: bool,
+}
+
+#[derive(Clone, Copy)]
+struct QueueSlot {
+    owner: usize,
+    probe_after: Instant,
 }
 
 type ScreenshotQueue = unsafe extern "system" fn() -> usize;
@@ -51,7 +60,7 @@ type QueueScreenshot = unsafe extern "system" fn(
     usize,
     *const c_char,
     u32,
-    extern "system" fn(usize),
+    Option<extern "system" fn(usize)>,
     extern "system" fn(usize),
     usize,
     u8,
@@ -71,16 +80,17 @@ extern "system" fn update_screenshots(queue: usize) {
     let original: UpdateScreenshots =
         unsafe { std::mem::transmute(SCREENSHOT_UPDATE.load(Ordering::Acquire)) };
     unsafe { original(queue) };
-    if RECOVER_AFTER
-        .get()
-        .is_some_and(|deadline| Instant::now() >= deadline)
-        && let Some(capture) = CAPTURE.get()
-    {
-        capture.reconcile_preview(queue);
+    if let Some(capture) = CAPTURE.get() {
+        if capture.preview.needs_hide.load(Ordering::Acquire) {
+            capture.retry_hide_preview();
+        }
+        if capture.preview.queue_work.load(Ordering::Acquire) {
+            capture.reconcile_preview(queue);
+        }
     }
 }
 
-fn queue_contains(queue: usize, id: PreviewId) -> Option<bool> {
+fn queue_contains(queue: usize, id: PreviewId, recovery: bool) -> Option<bool> {
     // Read only on the thread that just processed this verified native queue.
     // Check its vector header and match both callback addresses and their token.
     let header = memory::read::<16>(queue.checked_add(0x10)? as *const u8).ok()?;
@@ -91,7 +101,11 @@ fn queue_contains(queue: usize, id: PreviewId) -> Option<bool> {
         return None;
     }
     let expected = [
-        render_preview as *const () as usize,
+        if recovery {
+            0
+        } else {
+            render_preview as *const () as usize
+        },
         read_preview as *const () as usize,
         id.0 as usize,
     ];
@@ -120,6 +134,9 @@ impl Preview {
             resource: Resource::default(),
             target: AtomicU32::new(0),
             art: OnceLock::new(),
+            displaying: AtomicBool::new(false),
+            needs_hide: AtomicBool::new(false),
+            queue_work: AtomicBool::new(false),
         }
     }
 
@@ -178,39 +195,46 @@ impl PreviewState {
         Some((job, effects))
     }
 
-    fn abandon(&mut self, id: PreviewId) {
-        self.complete(id);
+    fn cancel_unsubmitted(&mut self, id: PreviewId) -> bool {
+        if self.job.as_ref().is_none_or(|job| job.id != id) || !self.draw.cancel_unsubmitted() {
+            return false;
+        }
+        self.job = None;
         self.schedule.finish(id, false);
+        true
     }
 }
 
 pub(super) fn close() {
-    DISPLAYING.set(false);
     if let Some(capture) = CAPTURE.get()
         && let Ok(mut state) = capture.state.lock()
     {
+        capture.preview.displaying.store(false, Ordering::Release);
         state.preview.schedule.close();
         if let Some(id) = state.preview.image.take() {
             state.preview.schedule.finish(id, false);
         }
         state.preview.pixels = Vec::new();
         state.preview.rgba = Vec::new();
+        capture
+            .preview
+            .needs_hide
+            .store(!openvr_frame::hide_preview(), Ordering::Release);
     }
-    openvr_frame::hide_preview();
 }
 
 pub(crate) fn preview_tick(game: &photo_ui::Game, scene: usize, ui: usize) {
+    let Some(capture) = CAPTURE.get().filter(|capture| capture.preview.installed) else {
+        return;
+    };
     if !photo_lens::preview_enabled() || !game.menu_visible(ui) {
-        if DISPLAYING.get() {
+        if capture.preview.displaying.load(Ordering::Acquire) {
             close();
         }
         return;
     }
-    let Some(capture) = CAPTURE.get().filter(|capture| capture.preview.installed) else {
-        return;
-    };
-    DISPLAYING.set(true);
-    capture.publish_preview();
+    capture.preview.displaying.store(true, Ordering::Release);
+    capture.publish_preview(scene);
     let now = Instant::now();
     if !capture.state.lock().is_ok_and(|mut state| {
         !state.shots.is_active()
@@ -283,6 +307,12 @@ extern "system" fn render_preview(token: usize) {
     REQUEST.set(Some(id));
     unsafe { shutter(scene + PHOTO_UI) };
     REQUEST.set(None);
+    if let Ok(mut state) = capture.state.lock()
+        && state.preview.job.as_ref().is_some_and(|job| job.id == id)
+    {
+        state.preview.draw.finish_submission();
+        capture.refresh_dispatch_work(&state, Instant::now());
+    }
 }
 
 extern "system" fn read_preview(token: usize) {
@@ -339,32 +369,48 @@ impl Capture {
             scene,
             texture,
             pose,
+            slot: None,
+            recovering: false,
         });
         Some(id)
     }
 
     fn queue_preview(&self, id: PreviewId) {
         let queue: ScreenshotQueue = unsafe { std::mem::transmute(self.base + SCREENSHOT_QUEUE) };
-        let enqueue: QueueScreenshot = unsafe { std::mem::transmute(self.base + QUEUE_SCREENSHOT) };
         let queue = unsafe { queue() };
+        if queue == 0 {
+            if let Ok(mut state) = self.state.lock() {
+                state.preview.cancel_unsubmitted(id);
+            }
+            return;
+        }
+        self.enqueue_preview(queue, id, false);
+    }
+
+    fn enqueue_preview(&self, queue: usize, id: PreviewId, recovery: bool) {
+        let enqueue: QueueScreenshot = unsafe { std::mem::transmute(self.base + QUEUE_SCREENSHOT) };
         let target = self.preview.target.load(Ordering::Acquire);
-        if queue != 0 && target != 0 {
-            // Use the native screenshot queue so that capture preparation and
-            // readback run at the renderer's own frame boundaries.
-            RECOVER_AFTER.set(Some(Instant::now() + QUEUE_GRACE));
-            unsafe {
-                enqueue(
-                    queue,
-                    c"".as_ptr(),
-                    target,
-                    render_preview,
-                    read_preview,
-                    id.0 as usize,
-                    0,
-                )
-            };
-        } else if let Ok(mut state) = self.state.lock() {
-            state.preview.abandon(id);
+        // A replacement entry runs only the stock readback boundary. It
+        // cannot draw to the texture again or publish the cancelled frame.
+        unsafe {
+            enqueue(
+                queue,
+                c"".as_ptr(),
+                target,
+                (!recovery).then_some(render_preview),
+                read_preview,
+                id.0 as usize,
+                0,
+            )
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(job) = state.preview.job.as_mut().filter(|job| job.id == id)
+        {
+            job.slot = Some(QueueSlot {
+                owner: queue,
+                probe_after: Instant::now() + QUEUE_GRACE,
+            });
+            self.preview.queue_work.store(true, Ordering::Release);
         }
     }
 
@@ -372,16 +418,30 @@ impl Capture {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if let Some(job) = &state.preview.job {
-            if queue_contains(queue, job.id) != Some(false) {
-                RECOVER_AFTER.set(Some(Instant::now() + QUEUE_GRACE));
-                return;
-            }
-            let id = job.id;
-            state.preview.abandon(id);
-            self.refresh_dispatch_work(&state, Instant::now());
+        let readback_is_safe = state.preview.draw.readback_is_safe();
+        let Some(job) = &mut state.preview.job else {
+            return;
+        };
+        let Some(slot) = job.slot.as_mut().filter(|slot| slot.owner == queue) else {
+            return;
+        };
+        let now = Instant::now();
+        if now < slot.probe_after {
+            return;
         }
-        RECOVER_AFTER.set(None);
+        slot.probe_after = now + QUEUE_GRACE;
+        if queue_contains(queue, job.id, job.recovering) != Some(false) || !readback_is_safe {
+            return;
+        }
+        let id = job.id;
+        job.slot = None;
+        job.recovering = true;
+        self.preview.queue_work.store(false, Ordering::Release);
+        if state.preview.cancel_unsubmitted(id) {
+            return;
+        }
+        drop(state);
+        self.enqueue_preview(queue, id, true);
     }
 
     pub(super) fn preview_view(&self, view: View, id: PreviewId) -> Option<PhotoView> {
@@ -433,13 +493,23 @@ impl Capture {
             return;
         };
         let preview = &mut state.preview;
+        let Some(job) = preview.job.as_ref().filter(|job| job.id == id) else {
+            return;
+        };
+        if !preview.draw.readback_is_safe() {
+            // The original queue may have reached its readback callback
+            // before the renderer returned. Keep its target for the retry.
+            return;
+        }
+        let recovery = job.recovering;
         let Some((job, options)) = preview.complete(id) else {
             return;
         };
-        RECOVER_AFTER.set(None);
+        self.preview.queue_work.store(false, Ordering::Release);
         let (Some(options), true) = (
             options,
-            preview.schedule.accepts(job.id)
+            !recovery
+                && preview.schedule.accepts(job.id)
                 && photo_ui::game().is_some_and(|game| game.photo_active(job.scene, true))
                 && self.preview.owns_texture(job.texture),
         ) else {
@@ -503,22 +573,43 @@ impl Capture {
         }
     }
 
-    fn publish_preview(&self) {
-        let (id, mut rgba) = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            let preview = &mut state.preview;
-            let Some(id) = preview.image.take() else {
-                return;
-            };
-            (id, std::mem::take(&mut preview.rgba))
+    fn retry_hide_preview(&self) {
+        if let Ok(_state) = self.state.lock()
+            && self.preview.needs_hide.load(Ordering::Acquire)
+            && openvr_frame::hide_preview()
+        {
+            self.preview.needs_hide.store(false, Ordering::Release);
+        }
+    }
+
+    fn publish_preview(&self, scene: usize) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
-        let visible = openvr_frame::show_preview(self.preview.size, &mut rgba);
-        if let Ok(mut state) = self.state.lock() {
-            let preview = &mut state.preview;
-            preview.rgba = rgba;
-            preview.schedule.finish(id, visible);
+        let preview = &mut state.preview;
+        let Some(id) = preview.image else {
+            return;
+        };
+        if self.preview.needs_hide.load(Ordering::Acquire) {
+            return;
+        }
+        preview.image = None;
+        if photo_ui::game().is_some_and(|game| game.photo_active(scene, true))
+            && preview.schedule.accepts(id)
+        {
+            let shown = openvr_frame::show_preview(
+                self.preview.size,
+                self.size.aspect(),
+                &mut preview.rgba,
+            );
+            if !shown {
+                self.preview
+                    .needs_hide
+                    .store(!openvr_frame::hide_preview(), Ordering::Release);
+            }
+            preview.schedule.finish(id, shown);
+        } else {
+            preview.schedule.finish(id, false);
         }
     }
 }
@@ -554,6 +645,8 @@ mod tests {
             scene: 5,
             texture: 9,
             pose,
+            slot: None,
+            recovering: false,
         });
         assert!(preview.draw.reserve(5, 5, 9, options.clone()).is_some());
         let draw = DrawPlan {
@@ -569,12 +662,74 @@ mod tests {
         preview.draw.submit(shot, now, 3, 4);
         assert!(preview.draw.begin_dispatch(5, now, 4).is_some());
         preview.schedule.close();
-        preview.abandon(id);
-        assert!(preview.job.is_none());
+        assert!(!preview.cancel_unsubmitted(id));
+        assert!(preview.job.is_some());
         assert!(!preview.schedule.accepts(id));
         assert!(preview.draw.reserve(5, 5, 9, options.clone()).is_none());
         preview.draw.finish_dispatch(shot, true);
+        assert!(preview.draw.reserve(5, 5, 9, options.clone()).is_none());
+        assert!(preview.complete(id).is_some());
         assert!(preview.draw.reserve(5, 5, 9, options).is_some());
+    }
+
+    #[test]
+    fn a_discarded_queue_entry_does_not_release_a_submitted_draw() {
+        let now = Instant::now();
+        let mut draw = ShotLifecycle::<u64, ()>::default();
+        let shot = draw.reserve(5, 5, 9, ()).unwrap();
+        assert_eq!(draw.queue(5, 9, 3, now, 17), Some(shot));
+        draw.submit(shot, now, 3, 4);
+        assert!(!draw.cancel_unsubmitted());
+        assert!(draw.reserve(5, 5, 9, ()).is_none());
+        let later = now + Duration::from_secs(20);
+        assert!(!draw.awaiting_dispatch(later));
+        assert!(draw.awaiting_uncorrected_dispatch());
+        assert!(!draw.readback_is_safe());
+        assert_eq!(draw.begin_uncorrected_dispatch(7), None);
+        assert_eq!(draw.begin_uncorrected_dispatch(4), Some(shot));
+        assert!(draw.reserve(5, 5, 9, ()).is_none());
+        draw.finish_dispatch(shot, false);
+        assert!(draw.readback_is_safe());
+        assert!(draw.reserve(5, 5, 9, ()).is_none());
+        assert_eq!(draw.begin_save(5), Some(shot));
+        draw.finish_save(shot);
+        assert!(draw.reserve(6, 6, 9, ()).is_some());
+    }
+
+    #[test]
+    fn a_discarded_entry_without_a_draw_releases_the_target() {
+        let mut draw = ShotLifecycle::<u64, ()>::default();
+        assert!(draw.reserve(5, 5, 9, ()).is_some());
+        assert!(draw.cancel_unsubmitted());
+        assert!(draw.reserve(6, 6, 9, ()).is_some());
+    }
+
+    #[test]
+    fn a_draw_seen_before_submit_holds_the_target_until_its_exact_return() {
+        let now = Instant::now();
+        for return_first in [false, true] {
+            let mut draw = ShotLifecycle::<u64, ()>::default();
+            let shot = draw.reserve(5, 5, 9, ()).unwrap();
+            assert_eq!(draw.queue(5, 9, 3, now, 17), Some(shot));
+            assert_eq!(draw.observe_early_dispatch(6), Some(shot));
+            draw.finish_early_dispatch(shot, 6);
+            assert_eq!(draw.observe_early_dispatch(4), Some(shot));
+            if return_first {
+                draw.finish_early_dispatch(shot, 4);
+            }
+            draw.submit(shot, now, 3, 4);
+            assert_eq!(draw.readback_is_safe(), return_first);
+            assert!(draw.begin_dispatch(5, now, 4).is_none());
+            if !return_first {
+                draw.finish_early_dispatch(shot, 4);
+            }
+            assert!(draw.readback_is_safe());
+            assert!(draw.reserve(6, 6, 9, ()).is_none());
+            assert_eq!(draw.begin_save(5), Some(shot));
+            assert!(matches!(draw.readback(shot, 9), ShotReadback::Uncorrected));
+            draw.finish_save(shot);
+            assert!(draw.reserve(6, 6, 9, ()).is_some());
+        }
     }
 
     #[test]
@@ -595,11 +750,14 @@ mod tests {
             entries[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
         }
         let address = queue.as_ptr() as usize;
-        assert_eq!(queue_contains(address, PreviewId(9)), Some(true));
-        assert_eq!(queue_contains(address, PreviewId(7)), Some(false));
+        assert_eq!(queue_contains(address, PreviewId(9), false), Some(true));
+        assert_eq!(queue_contains(address, PreviewId(7), false), Some(false));
+        assert_eq!(queue_contains(address, PreviewId(9), true), Some(false));
+        entries[0x250..0x258].fill(0);
+        assert_eq!(queue_contains(address, PreviewId(9), true), Some(true));
         queue[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(queue_contains(address, PreviewId(9)), Some(false));
+        assert_eq!(queue_contains(address, PreviewId(9), true), Some(false));
         queue[0x14..0x18].copy_from_slice(&3u32.to_le_bytes());
-        assert_eq!(queue_contains(address, PreviewId(9)), None);
+        assert_eq!(queue_contains(address, PreviewId(9), true), None);
     }
 }
