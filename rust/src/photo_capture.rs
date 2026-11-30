@@ -490,6 +490,14 @@ impl Capture {
             return None;
         }
         let lens = view.lens()?;
+        let texture = unsafe { (self.engine.resolve)(view.target, 0) };
+        if !state
+            .readback
+            .as_ref()
+            .is_some_and(|shot| shot.scene == scene && shot.texture == texture)
+        {
+            return None;
+        }
         let stage = self.ready_photo(view.pipeline)?;
         let (settings, origin) = game.camera()?;
         let pose = origin.and_then(|origin| {
@@ -506,7 +514,7 @@ impl Capture {
             context: view.context,
             scene,
             source: view.pipeline,
-            texture: unsafe { (self.engine.resolve)(view.target, 0) },
+            texture,
             stage,
             focus: photo_lens::focus().selector(),
             lens_flare: photo_lens::lens_flare(),
@@ -672,14 +680,12 @@ impl Capture {
             && trace.ticket.claim(now, u64::from_le_bytes(bytes), false)
         {
             let (source, stage) = (trace.source, trace.stage);
-            if source != stage.pipeline {
-                for (key, value) in [
-                    (DOF_VARIABLE, trace.focus),
-                    (FLARE_VARIABLE, i32::from(trace.lens_flare)),
-                ] {
-                    if let Some(index) = engine.variable_index(stage.pipeline, key) {
-                        engine.set_variable(stage.pipeline, index, value);
-                    }
+            for (key, value) in [
+                (DOF_VARIABLE, trace.focus),
+                (FLARE_VARIABLE, i32::from(trace.lens_flare)),
+            ] {
+                if let Some(index) = engine.variable_index(stage.pipeline, key) {
+                    engine.set_variable(stage.pipeline, index, value);
                 }
             }
             state.executing = state.stage.activate(&mut engine, source, stage).is_ok();

@@ -97,6 +97,7 @@ impl PhotoStage {
         target: Stage,
     ) -> io::Result<()> {
         if self.is_pending()
+            || source == target.pipeline
             || target.index < 0
             || target.index >= scene.stage_count(target.pipeline)
             || scene.stage_index(target.pipeline, PHOTO_STAGE) != Some(target.index)
@@ -104,8 +105,19 @@ impl PhotoStage {
         {
             return Err(io::Error::other("Cannot activate the selected photo stage"));
         }
-        if source != target.pipeline {
-            copy_capture_state(scene, source, target.pipeline, true)?;
+        let ui = scene
+            .stage_index(target.pipeline, "UI")
+            .filter(|index| (0..scene.stage_count(target.pipeline)).contains(index))
+            .map(|index| Stage {
+                pipeline: target.pipeline,
+                index,
+            })
+            .ok_or_else(|| io::Error::other("Missing private photo UI stage"))?;
+        copy_capture_state(scene, source, target.pipeline, true)?;
+        // Leaving Photo Mode can make the live menu visible before the queued draw.
+        scene.set_stage_enabled(ui, 0);
+        if scene.stage_enabled(ui) != 0 {
+            return Err(io::Error::other("Private photo UI stage is still enabled"));
         }
         self.active = Some(target);
         scene.set_stage_enabled(target, 1);
@@ -179,7 +191,11 @@ mod tests {
             if pipeline == 1 { 2 } else { 3 }
         }
         fn stage_index(&self, pipeline: u32, name: &str) -> Option<i32> {
-            (pipeline == 2 && name == PHOTO_STAGE).then_some(2)
+            match (pipeline, name) {
+                (1 | 2, "UI") => Some(1),
+                (2, PHOTO_STAGE) => Some(2),
+                _ => None,
+            }
         }
         fn stage_enabled(&self, stage: Stage) -> i32 {
             if stage.pipeline == 1 {
@@ -227,6 +243,20 @@ mod tests {
         };
         activation.activate(&mut scene, 1, target).unwrap();
         assert_eq!(scene.destination_vars, scene.source_vars);
+        assert_eq!(
+            scene.stage_enabled(Stage {
+                pipeline: 1,
+                index: 1
+            }),
+            1
+        );
+        assert_eq!(
+            scene.stage_enabled(Stage {
+                pipeline: 2,
+                index: 1
+            }),
+            0
+        );
         assert!(activation.is_pending());
         assert!(activation.activate(&mut scene, 1, target).is_err());
         scene.fail_stage_write = true;
