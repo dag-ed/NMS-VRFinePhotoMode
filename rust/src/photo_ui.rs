@@ -11,7 +11,7 @@ use std::{
 
 use crate::{
     hooks::{self, Hook},
-    memory, openvr_frame, openvr_input, photo_capture, photo_lens,
+    memory, openvr_frame, openvr_input, photo_capture, photo_lens, photo_menu,
     settings::Settings,
 };
 
@@ -36,6 +36,7 @@ struct Session {
     active: bool,
     origin: Option<[f32; 3]>,
     frame_angles: Option<(f32, f32)>,
+    menu: photo_menu::Follow,
     shortcut_status: i32,
     shortcut_retry: Instant,
 }
@@ -207,6 +208,7 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
         session.update_frame(ui);
     } else {
         session.hide_frame();
+        session.menu.exit(game.base, scene);
         session.origin = None;
     }
     session.active = active;
@@ -235,9 +237,9 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
     let Some(game) = GAME.get() else {
         return;
     };
-    if game.current_scene(ui).is_none() {
+    let Some(scene) = game.current_scene(ui) else {
         return;
-    }
+    };
     photo_capture::prepare(true);
     if matches!(integer(ui as usize + STATE), Some(1 | 2)) {
         photo_capture::prepare(false);
@@ -247,6 +249,12 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
         return;
     };
     session.update_frame(ui);
+    if session.active {
+        let editing = integer(ui as usize + STATE) == Some(1);
+        session
+            .menu
+            .update(game.base, scene, editing && game.menu_visible(ui as usize));
+    }
     let install = session.settings.enable_photo_shortcut
         && session.shortcut_status == 0
         && now >= session.shortcut_retry;
@@ -289,6 +297,7 @@ pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::R
             active: false,
             origin: None,
             frame_angles: None,
+            menu: photo_menu::Follow::default(),
             shortcut_status: 0,
             shortcut_retry: Instant::now(),
         }),

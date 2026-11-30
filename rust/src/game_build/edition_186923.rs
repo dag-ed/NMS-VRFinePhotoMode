@@ -28,6 +28,7 @@ pub(crate) mod capture {
     pub(crate) const RESOURCE_READY: usize = 0x187ce70;
     pub(crate) const CAMERA_MODE: usize = 0x38c680;
     pub(crate) const TRANSFORM: usize = 0x1883070;
+    pub(crate) const PHOTO_CAMERA_NODE: usize = 0x930df8;
     pub(crate) const COMPACT_ADDRESS: usize = 0x167d820;
     pub(crate) const PLANET_FOR_POINT: usize = 0x2c8920;
     pub(crate) const GALAXY_NAME: usize = 0x1385aa0;
@@ -50,6 +51,17 @@ pub(crate) mod photo_ui {
     pub(crate) const OPEN_PHOTO: usize = 0x991330;
     pub(crate) const SELECT_MODEL: usize = 0x15516a0;
     pub(crate) const REFRESH_MODEL: usize = 0x1551a30;
+    pub(crate) const VR_HUD: usize = 0x8df7d0;
+    pub(crate) const HUD_PANEL_SIZE: usize = 0x490;
+    pub(crate) const HUD_ROOT_NODE: usize = 0x1c;
+    pub(crate) const SET_LOCAL_POSE: usize = 0x1883710;
+    pub(crate) const NODE_GRAPH: usize = 0x6f03d70;
+    pub(crate) const LOCAL_POSES: usize = 0x48;
+    pub(crate) const NODE_LINKS: usize = 0x70;
+    pub(crate) const NODE_SLOTS: usize = 0xe8;
+    pub(crate) const NODE_GENERATIONS: usize = 0xf0;
+    pub(crate) const PARENT_LINK: usize = 4;
+    pub(crate) const NODE_LINK_SIZE: usize = 20;
 }
 
 pub(crate) mod photo_lens {
