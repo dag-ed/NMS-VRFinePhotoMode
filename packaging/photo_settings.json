@@ -1,5 +1,6 @@
 {
   "resolution_mode": "desktop",
+  "photo_shortcut_binding": "controller_default",
   "width": 2560,
   "height": 1440,
   "vertical_fov": 60,

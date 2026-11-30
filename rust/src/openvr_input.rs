@@ -1,5 +1,5 @@
 use std::{
-    ffi::c_void,
+    ffi::{CStr, c_void},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -9,13 +9,13 @@ use std::{
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::{
-    button::{self, Binding, PhotoButton},
+    button::{self, Binding, PhotoButton, ShortcutBinding},
     hooks::{self, Hook},
     openvr_frame::table,
 };
 
 const STALL_MS: u64 = 400;
-const LEFT_PATH: &str = "/user/hand/left";
+const LEFT_PATH: &CStr = c"/user/hand/left";
 
 type Update = unsafe extern "system" fn(*const Input, *mut c_void, u32, u32) -> i32;
 type Digital = unsafe extern "system" fn(*const Input, u64, *mut DigitalAction, u32, u64) -> i32;
@@ -81,8 +81,9 @@ struct Control {
 struct InputBinding {
     input: usize,
     string_property: StringProperty,
-    binding: &'static Binding,
-    left: u64,
+    default: Option<&'static Binding>,
+    hand_path: &'static CStr,
+    hand: u64,
     actions: [u64; 2],
 }
 
@@ -135,9 +136,11 @@ fn matches_binding(binding: &InputBinding, api: &InputTable, action: u64, origin
         component: [0; 128],
     };
     if unsafe { (api.origin)(input, origin, &mut source, size_of::<Origin>() as u32) } != 0
-        || source.device_path != binding.left
-        || controller(binding.string_property, source.index)
-            .is_none_or(|actual| actual.controller != binding.binding.controller)
+        || source.device_path != binding.hand
+        || binding.default.is_some_and(|default| {
+            controller(binding.string_property, source.index)
+                .is_none_or(|actual| actual.controller != default.controller)
+        })
     {
         return false;
     }
@@ -163,16 +166,38 @@ fn matches_binding(binding: &InputBinding, api: &InputTable, action: u64, origin
     {
         return false;
     }
-    let mut left_bindings = bindings[..count as usize]
+    matches_click(
+        &bindings[..count as usize],
+        binding.hand_path,
+        binding.default,
+    )
+}
+
+fn matches_click(bindings: &[BindingInfo], hand_path: &CStr, default: Option<&Binding>) -> bool {
+    let mut hand_bindings = bindings
         .iter()
-        .filter(|binding| c_bytes(&binding.device) == Some(LEFT_PATH.as_bytes()))
-        .peekable();
-    left_bindings.peek().is_some()
-        && left_bindings.all(|entry| {
-            c_bytes(&entry.input) == Some(binding.binding.input_path.as_bytes())
-                && c_bytes(&entry.mode) == Some(b"button")
-                && c_bytes(&entry.slot) == Some(b"click")
-        })
+        .filter(|entry| c_bytes(&entry.device) == Some(hand_path.to_bytes()));
+    let Some(first) = hand_bindings.next() else {
+        return false;
+    };
+    let Some(path) = c_bytes(&first.input).filter(|path| path.starts_with(b"/input/")) else {
+        return false;
+    };
+    let click = |entry: &BindingInfo| {
+        if c_bytes(&entry.input) != Some(path) || c_bytes(&entry.slot) != Some(b"click") {
+            return false;
+        }
+        let mode = c_bytes(&entry.mode);
+        if let Some(default) = default {
+            path == default.input_path.as_bytes() && mode == Some(b"button")
+        } else {
+            matches!(
+                mode,
+                Some(b"button" | b"trigger" | b"joystick" | b"trackpad")
+            )
+        }
+    };
+    click(first) && hand_bindings.all(click)
 }
 
 unsafe extern "system" fn update(
@@ -202,7 +227,7 @@ unsafe extern "system" fn update(
                     action,
                     &mut raw,
                     size_of::<DigitalAction>() as u32,
-                    binding.left,
+                    binding.hand,
                 )
             } != 0
             || raw.active == 0
@@ -273,7 +298,7 @@ unsafe extern "system" fn digital(
         return error;
     }
     let Some(binding) = BINDING.get().filter(|binding| {
-        binding.input == caller as usize && (device == 0 || device == binding.left)
+        binding.input == caller as usize && (device == 0 || device == binding.hand)
     }) else {
         return error;
     };
@@ -307,20 +332,24 @@ unsafe extern "system" fn digital(
     error
 }
 
-fn initialize() -> Option<(&'static Input, InputBinding)> {
+fn initialize(selection: ShortcutBinding) -> Option<(&'static Input, InputBinding)> {
     let input = unsafe { table::<Input>(c"IVRInput_011") }?;
     let api = unsafe { input.0.as_ref() }?;
     let system = unsafe { table::<System>(c"FnTable:IVRSystem_026") }?;
-    let device = unsafe { (system.device_index)(1) };
-    let binding = controller(system.string, device)?;
-    let mut left = 0;
-    if unsafe { (api.input_source)(input, c"/user/hand/left".as_ptr().cast(), &mut left) } != 0
-        || left == 0
+    let (hand_path, names, default) = if let Some((path, actions)) = selection.sources() {
+        (path, actions, None)
+    } else {
+        let device = unsafe { (system.device_index)(1) };
+        let binding = controller(system.string, device)?;
+        (LEFT_PATH, [binding.on_foot, binding.in_ship], Some(binding))
+    };
+    let mut hand = 0;
+    if unsafe { (api.input_source)(input, hand_path.as_ptr().cast(), &mut hand) } != 0 || hand == 0
     {
         return None;
     }
     let mut actions = [0; 2];
-    for (action, name) in actions.iter_mut().zip([binding.on_foot, binding.in_ship]) {
+    for (action, name) in actions.iter_mut().zip(names) {
         let name = std::ffi::CString::new(name).ok()?;
         if unsafe { (api.action)(input, name.as_bytes_with_nul().as_ptr(), action) } != 0
             || *action == 0
@@ -328,27 +357,30 @@ fn initialize() -> Option<(&'static Input, InputBinding)> {
             return None;
         }
     }
+    if actions[0] == actions[1] {
+        return None;
+    }
     Some((
         input,
         InputBinding {
             input: input as *const Input as usize,
             string_property: system.string,
-            binding,
-            left,
+            default,
+            hand_path,
+            hand,
             actions,
         },
     ))
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn install_photo_button() -> i32 {
+pub(crate) fn install_photo_button(selection: ShortcutBinding) -> i32 {
     let Ok(_guard) = INSTALL.lock() else {
         return -1;
     };
     if BINDING.get().is_some() {
         return 1;
     }
-    let Some((input, candidate)) = initialize() else {
+    let Some((input, candidate)) = initialize(selection) else {
         return 0;
     };
     let api = unsafe { &*input.0 };
@@ -400,6 +432,40 @@ pub(crate) extern "C" fn take_photo_button() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(device: &CStr, path: &CStr, mode: &CStr, slot: &CStr) -> BindingInfo {
+        let mut binding = unsafe { std::mem::zeroed::<BindingInfo>() };
+        for (output, input) in [
+            (&mut binding.device, device),
+            (&mut binding.input, path),
+            (&mut binding.mode, mode),
+            (&mut binding.slot, slot),
+        ] {
+            output[..input.to_bytes().len()].copy_from_slice(input.to_bytes());
+        }
+        binding
+    }
+
+    #[test]
+    fn accepts_the_selected_steamvr_click_on_either_hand() {
+        let (right, actions) = ShortcutBinding::RightQuickMenu.sources().unwrap();
+        assert!(actions.iter().all(|action| action.ends_with("/quick_menu")));
+        let mut bindings = [
+            entry(LEFT_PATH, c"/input/y", c"button", c"click"),
+            entry(right, c"/input/joystick", c"joystick", c"click"),
+        ];
+        assert!(matches_click(&bindings, right, None));
+        let touch = button::binding("oculus_touch");
+        assert!(matches_click(&bindings, LEFT_PATH, touch));
+        assert!(!matches_click(&bindings, right, touch));
+
+        bindings[0] = entry(right, c"/input/a", c"button", c"click");
+        assert!(!matches_click(&bindings, right, None));
+        bindings[1] = entry(right, c"/input/a", c"button", c"touch");
+        assert!(!matches_click(&bindings, right, None));
+        assert!(!matches_click(&bindings, LEFT_PATH, None));
+    }
+
     #[test]
     fn preserves_openvr_input_abi_and_handles_absence() {
         assert_eq!(size_of::<DigitalAction>(), 24);
@@ -417,7 +483,7 @@ mod tests {
             std::mem::offset_of!(InputTable, bindings),
             27 * size_of::<usize>()
         );
-        assert_eq!(install_photo_button(), 0);
+        assert_eq!(install_photo_button(ShortcutBinding::ControllerDefault), 0);
         assert_eq!(take_photo_button(), 0);
     }
 }

@@ -10,6 +10,7 @@ use std::{
 };
 
 use crate::{
+    button::ShortcutBinding,
     caller::with_caller,
     hooks::{self, Hook},
     memory,
@@ -207,6 +208,9 @@ impl Menu {
                 || config.enable_vr_chest_armour != self.applied.enable_vr_chest_armour
                 || config.enable_photo_shortcut != self.applied.enable_photo_shortcut,
         )
+        .map(|restart| {
+            restart || config.photo_shortcut_binding != self.applied.photo_shortcut_binding
+        })
     }
 
     fn apply(&self, draft: &Draft) -> io::Result<bool> {
@@ -306,35 +310,76 @@ impl Menu {
                 saved.enable_photo_shortcut,
             )
         };
+        if config.enable_photo_shortcut {
+            let selection = unsafe {
+                self.cycle(
+                    builder,
+                    c"Photo shortcut binding",
+                    c"Use the controller default or a SteamVR menu binding on either hand.",
+                    (
+                        config.photo_shortcut_binding as i32,
+                        saved.photo_shortcut_binding as i32,
+                    ),
+                    ShortcutBinding::CHOICES.map(|(value, label)| (value as i32, label)),
+                )
+            };
+            if let Some((binding, _)) = ShortcutBinding::CHOICES
+                .into_iter()
+                .find(|(binding, _)| *binding as i32 == selection)
+            {
+                config.photo_shortcut_binding = binding;
+            }
+        }
     }
 
     unsafe fn resolution(&self, builder: Builder, current: i32, previous: i32) -> i32 {
-        let begin: BeginList = unsafe { std::mem::transmute(self.base + 0x1baec0) };
-        let item: ListItem = unsafe { std::mem::transmute(self.base + 0x1bafe0) };
-        let end: EndList = unsafe { std::mem::transmute(self.base + 0x1bb090) };
-        // The sixth argument selects the widget layout. Keep the stock cycle
-        // layout as the selected resolution changes.
-        let cycle_layout = 0;
-        unsafe {
-            begin(
+        let presets = PRESETS
+            .iter()
+            .enumerate()
+            .map(|(index, &(_, _, label))| (FIRST_PRESET + index as i32, label));
+        let selected = unsafe {
+            self.cycle(
                 builder,
-                c"VR photo resolution".as_ptr(),
-                c"Output size for Photo Mode. A new size requires a VR game restart.".as_ptr(),
-                current,
-                previous,
-                &cycle_layout,
-            );
-            item(builder, c"Follow desktop".as_ptr(), DESKTOP);
-            item(builder, c"Custom".as_ptr(), CUSTOM);
-            for (index, &(_, _, label)) in PRESETS.iter().enumerate() {
-                item(builder, label.as_ptr(), FIRST_PRESET + index as i32);
-            }
-        }
-        let selected = unsafe { end(builder) };
+                c"VR photo resolution",
+                c"Output size for Photo Mode. A new size requires a VR game restart.",
+                (current, previous),
+                [(DESKTOP, c"Follow desktop"), (CUSTOM, c"Custom")]
+                    .into_iter()
+                    .chain(presets),
+            )
+        };
         if (DESKTOP..FIRST_PRESET + PRESETS.len() as i32).contains(&selected) {
             selected
         } else {
             current
+        }
+    }
+
+    unsafe fn cycle(
+        &self,
+        builder: Builder,
+        title: &CStr,
+        description: &CStr,
+        (current, previous): (i32, i32),
+        choices: impl IntoIterator<Item = (i32, &'static CStr)>,
+    ) -> i32 {
+        let begin: BeginList = unsafe { std::mem::transmute(self.base + 0x1baec0) };
+        let item: ListItem = unsafe { std::mem::transmute(self.base + 0x1bafe0) };
+        let end: EndList = unsafe { std::mem::transmute(self.base + 0x1bb090) };
+        let cycle_layout = 0;
+        unsafe {
+            begin(
+                builder,
+                title.as_ptr(),
+                description.as_ptr(),
+                current,
+                previous,
+                &cycle_layout,
+            );
+            for (value, label) in choices {
+                item(builder, label.as_ptr(), value);
+            }
+            end(builder)
         }
     }
 
@@ -481,11 +526,30 @@ mod tests {
                 title: CString::default(),
                 draft: Mutex::new(None),
             };
-            let mut draft = Draft::new(initial);
+            let mut session = applied;
+            assert_eq!(
+                session.photo_shortcut_binding,
+                ShortcutBinding::ControllerDefault
+            );
+
+            let mut binding = Draft::new(PhotoConfig::read(&path)?);
+            binding.edited.photo_shortcut_binding = ShortcutBinding::RightQuickMenu;
+            assert!(menu.apply(&binding)?);
+            session.reload_photo_defaults(&path)?;
+            assert_eq!(
+                session.photo_shortcut_binding,
+                ShortcutBinding::ControllerDefault
+            );
+            let restarted = Settings::load(&path, &menu.executable, Some(size))?;
+            assert_eq!(
+                restarted.photo_shortcut_binding,
+                ShortcutBinding::RightQuickMenu
+            );
+            let mut draft = Draft::new(PhotoConfig::read(&path)?);
+            draft.edited = initial;
             draft.edited.vertical_fov = 70.5;
             draft.edited.options.show_frame = false;
             assert!(!menu.apply(&draft)?);
-            let mut session = applied;
             session.reload_photo_defaults(&path)?;
             assert_eq!(session.vertical_fov, 70.5);
             assert!(!session.options.show_frame);

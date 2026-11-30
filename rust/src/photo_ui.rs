@@ -269,9 +269,10 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
         session.shortcut_retry = now + Duration::from_secs(2);
     }
     let status = session.shortcut_status;
+    let binding = session.settings.photo_shortcut_binding;
     drop(session);
     let status = if install {
-        let status = openvr_input::install_photo_button();
+        let status = openvr_input::install_photo_button(binding);
         if let Ok(mut session) = game.session.lock() {
             session.shortcut_status = status;
         }

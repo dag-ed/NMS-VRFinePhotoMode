@@ -20,8 +20,15 @@ VRで起動し、ゲームの「オプション」から「カメラ」を開き
 
 - **VR photo resolution** で非VRの保存済み画面サイズ、プリセット、手動指定から選べます。手動指定では **Photo width** と **Photo height** を変更できます。
 - **Photo vertical FOV** で既定の垂直画角、**Show photo frame** で撮影枠、**Include glyphs and galaxy** でグリフと銀河名、**Hold for Photo Mode** で長押しを変更できます。
+- **Photo shortcut binding** で標準割り当て、または左右どちらかの手のクイックメニュー・ポーズメニューを選べます。ボタンの変更は次の手順で行います。
 - ゲーム標準の「適用」で保存します。撮影解像度または長押しを反映するために再起動が必要な間は、**VR Photo Mode** の見出しの下に案内が表示されます。画角・撮影枠・グリフは次にフォトモードに入ったときに反映されます。
 - **Show VR chest armour** で、自分のVR身体モデルに胸部プレートを表示する補正を切り替えられます。既定はオンです。変更して適用すると、次回のVR起動時に反映されます。
+
+### フォトモードの長押しボタンを割り当てる
+
+1. **Hold for Photo Mode** をオンにし、**Photo shortcut binding** で使う手とメニューを選んで適用します。
+2. SteamVRのコントローラーバインドで No Man’s Sky の「徒歩」と「宇宙船」の両方を開き、選んだメニュー操作を希望するボタンの「クリック」に割り当てます。選んだ手に同じメニューの割り当てが複数ある場合は、クリックを一つにします。 [SteamVR Input](https://partner.steamgames.com/doc/features/steamvr/input)
+3. ゲームをVRで再起動します。割り当てたボタンの短押しで選んだメニューが開き、約0.55秒の長押しでフォトモードに入ります。
 
 ### 設定ファイルで変更する
 
@@ -29,6 +36,7 @@ SteamでNo Man’s Skyのローカルファイルを開き、`Binaries/NMSVR_Fin
 
 | 設定 | 動作 | 反映する操作 |
 | --- | --- | --- |
+| `photo_shortcut_binding` | 既定は `"controller_default"`。カスタムでは `"left_quick_menu"`、`"right_quick_menu"`、`"left_pause_menu"`、`"right_pause_menu"` を選べます。 | ゲームを再起動 |
 | `show_frame` | `false` で撮影枠を非表示にします。 | フォトモードを閉じて入り直す |
 | `include_glyphs` | `false` でグリフと銀河名の写し込みをオフにします。 | フォトモードを閉じて入り直す |
 | `enable_photo_shortcut` | `false` で長押しショートカットを無効にします。 | ゲームを再起動 |
@@ -43,6 +51,7 @@ SteamでNo Man’s Skyのローカルファイルを開き、`Binaries/NMSVR_Fin
 
 ```json
 {
+  "photo_shortcut_binding": "controller_default",
   "resolution_mode": "custom",
   "width": 2560,
   "height": 1440,

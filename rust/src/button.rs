@@ -1,3 +1,47 @@
+use serde::{Deserialize, Serialize};
+use std::ffi::CStr;
+
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutBinding {
+    #[default]
+    ControllerDefault,
+    LeftQuickMenu,
+    RightQuickMenu,
+    LeftPauseMenu,
+    RightPauseMenu,
+}
+
+impl ShortcutBinding {
+    pub(crate) const CHOICES: [(Self, &'static CStr); 5] = [
+        (Self::ControllerDefault, c"Controller default"),
+        (Self::LeftQuickMenu, c"Left hand: Quick Menu"),
+        (Self::RightQuickMenu, c"Right hand: Quick Menu"),
+        (Self::LeftPauseMenu, c"Left hand: Pause Menu"),
+        (Self::RightPauseMenu, c"Right hand: Pause Menu"),
+    ];
+
+    pub(crate) fn sources(self) -> Option<(&'static CStr, [&'static str; 2])> {
+        let path = match self {
+            Self::ControllerDefault => return None,
+            Self::LeftQuickMenu | Self::LeftPauseMenu => c"/user/hand/left",
+            Self::RightQuickMenu | Self::RightPauseMenu => c"/user/hand/right",
+        };
+        let actions = match self {
+            Self::LeftQuickMenu | Self::RightQuickMenu => [
+                "/actions/onfootcontrols/in/quick_menu",
+                "/actions/shipcontrols/in/quick_menu",
+            ],
+            _ => [
+                "/actions/onfootcontrols/in/pause_menu",
+                "/actions/shipcontrols/in/pause_menu",
+            ],
+        };
+        Some((path, actions))
+    }
+}
+
 pub struct Binding {
     pub controller: &'static str,
     pub input_path: &'static str,

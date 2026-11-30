@@ -7,6 +7,8 @@ use std::{
 };
 use xmltree::{Element, XMLNode};
 
+use crate::button::ShortcutBinding;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Size {
     width: u32,
@@ -90,6 +92,8 @@ pub(crate) struct PhotoConfig {
     pub enable_vr_chest_armour: bool,
     #[serde(flatten)]
     pub options: PhotoOptions,
+    #[serde(default)]
+    pub photo_shortcut_binding: ShortcutBinding,
 }
 
 impl PhotoConfig {
@@ -154,6 +158,7 @@ pub struct Settings {
     pub enable_photo_shortcut: bool,
     pub enable_vr_chest_armour: bool,
     pub options: PhotoOptions,
+    pub photo_shortcut_binding: ShortcutBinding,
 }
 
 impl Settings {
@@ -192,6 +197,7 @@ impl Settings {
             enable_photo_shortcut: raw.enable_photo_shortcut,
             enable_vr_chest_armour: raw.enable_vr_chest_armour,
             options: raw.options,
+            photo_shortcut_binding: raw.photo_shortcut_binding,
         })
     }
 }
