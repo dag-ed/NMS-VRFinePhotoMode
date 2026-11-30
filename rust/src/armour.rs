@@ -17,12 +17,10 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Memory::{PAGE_WRITECOPY, VirtualProtect};
 
-use crate::{memory, pause};
+use crate::{game_build, memory};
 
-const LOCAL_SLOT: usize = 0x4b1ec78 + 0x30;
-const VR_QUERY: usize = 0x2debf0;
-const CHEST_RETURN: usize = 0x154eb37;
-const CHEST_NODE: usize = 0x4bb7fa8;
+use crate::game_build::edition_186923::armour::*;
+
 const BRANCH: [u8; 22] = [
     0x48, 0x8b, 0x0b, 0x48, 0x8b, 0x01, 0xff, 0x50, 0x30, 0x84, 0xc0, 0x74, 0x3c, 0x8b, 0x53, 0x38,
     0x4c, 0x8d, 0x05, 0x63, 0x94, 0x66,
@@ -126,7 +124,7 @@ extern "C" fn install_vr_chest_armour() -> i32 {
         return 1;
     }
     let path = OsString::from_wide(&name[..length]);
-    if pause::verify_build(Path::new(&path)).is_err() {
+    if game_build::verify(Path::new(&path)).is_err() {
         return 1;
     }
     i32::from(unsafe { install(image.cast()) }.is_err())

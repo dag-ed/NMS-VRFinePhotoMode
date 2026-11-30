@@ -97,6 +97,10 @@ pub(crate) struct PhotoConfig {
 }
 
 impl PhotoConfig {
+    pub(crate) fn runtime(self, executable: &Path, prepared: Option<Size>) -> io::Result<Settings> {
+        Settings::resolve(self, prepared, || read_desktop_resolution(executable))
+    }
+
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         let config: Self = decode(&fs::read_to_string(path)?)?;
         config.custom_size()?;

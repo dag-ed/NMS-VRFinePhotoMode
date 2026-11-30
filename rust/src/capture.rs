@@ -1,109 +1,8 @@
-use std::time::{Duration, Instant};
-
 use half::f16;
 
 use crate::settings::Size;
 
-const SHOT_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// Matches a game's queued render command to one shutter invocation.
-pub struct DispatchTicket {
-    expires_at: Instant,
-    submitted: Option<u64>,
-    early: Vec<u64>,
-    claimed: bool,
-}
-
-impl DispatchTicket {
-    pub fn new(now: Instant) -> Self {
-        Self {
-            expires_at: now + SHOT_TIMEOUT,
-            submitted: None,
-            early: Vec::new(),
-            claimed: false,
-        }
-    }
-
-    pub fn expired(&self, now: Instant) -> bool {
-        now >= self.expires_at
-    }
-
-    pub(crate) fn can_match(&self, now: Instant) -> bool {
-        !self.claimed && !self.expired(now)
-    }
-
-    pub fn submit(&mut self, now: Instant, ticket: u64) {
-        if !self.can_match(now) || ticket & 0x8000_0000 != 0 {
-            return;
-        }
-        if self.submitted.is_some() || self.early.contains(&ticket) {
-            self.claimed = true;
-            return;
-        }
-        self.submitted = Some(ticket);
-    }
-
-    pub fn claim(&mut self, now: Instant, ticket: u64, restore_pending: bool) -> bool {
-        if !self.can_match(now) {
-            return false;
-        }
-        match self.submitted {
-            None => {
-                if self.early.len() >= 64 {
-                    self.claimed = true;
-                } else if !self.early.contains(&ticket) {
-                    self.early.push(ticket);
-                }
-                false
-            }
-            Some(submitted) if submitted == ticket && !restore_pending => {
-                self.claimed = true;
-                true
-            }
-            Some(_) => false,
-        }
-    }
-}
-
-/// The game reuses its photo texture, so only one accepted shutter can own it.
-pub struct PendingReadback<T> {
-    pub scene: usize,
-    pub texture: usize,
-    pub effects: T,
-    expires_at: Instant,
-}
-
-impl<T> PendingReadback<T> {
-    pub fn reserve(
-        slot: &mut Option<Self>,
-        now: Instant,
-        scene: usize,
-        texture: usize,
-        effects: T,
-    ) -> bool {
-        if slot
-            .as_ref()
-            .is_some_and(|shot| shot.scene == scene && now < shot.expires_at)
-        {
-            return false;
-        }
-        *slot = Some(Self {
-            scene,
-            texture,
-            effects,
-            expires_at: now + SHOT_TIMEOUT,
-        });
-        true
-    }
-
-    pub fn take(slot: &mut Option<Self>, now: Instant, texture: usize) -> Option<T> {
-        if slot.as_ref()?.texture != texture {
-            return None;
-        }
-        let shot = slot.take()?;
-        (now < shot.expires_at).then_some(shot.effects)
-    }
-}
+pub(crate) mod lifecycle;
 
 fn squared_axis(position: usize, length: usize) -> f32 {
     let distance = (2 * position).abs_diff(length - 1) as f32 / length as f32;
@@ -207,7 +106,74 @@ impl Pose {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{lifecycle::*, *};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn expired_dispatch_does_not_release_the_native_save_target() {
+        let now = Instant::now();
+        let mut shots = ShotLifecycle::<u64, &str>::default();
+        let first = shots.reserve(1, 10, 42, "A").unwrap();
+        assert_eq!(shots.queue(1, 42, 7, now, 7), Some(first));
+        shots.submit(first, now, 7, 120);
+        let later = now + SHOT_TIMEOUT;
+        assert_eq!(shots.begin_dispatch(1, later, 120), None);
+        assert!(shots.reserve(1, 10, 42, "B").is_none());
+        assert!(shots.reserve(2, 11, 42, "C").is_none());
+        assert_eq!(shots.begin_save(10), Some(first));
+        assert!(matches!(shots.readback(first, 42), Readback::Uncorrected));
+        assert!(shots.reserve(1, 10, 42, "B").is_none());
+        shots.finish_save(first);
+        let next = shots.reserve(1, 10, 42, "B").unwrap();
+        assert_ne!(next, first);
+        shots.finish_save(first);
+        assert_eq!(shots.begin_save(10), Some(next));
+    }
+
+    #[test]
+    fn only_a_verified_completed_draw_can_apply_readback_effects() {
+        let now = Instant::now();
+        let mut shots = ShotLifecycle::<u64, &str>::default();
+        let first = shots.reserve(1, 10, 42, "A").unwrap();
+        assert_eq!(shots.queue(1, 42, 7, now, 7), Some(first));
+        shots.submit(first, now, 7, 128);
+        let save = shots.begin_save(10).unwrap();
+        assert_eq!(shots.begin_dispatch(1, now, 128), Some((first, 7)));
+        shots.finish_dispatch(first, true);
+        assert!(matches!(shots.readback(save, 41), Readback::Unrelated));
+        assert!(matches!(shots.readback(save, 42), Readback::Corrected("A")));
+        assert!(matches!(shots.readback(save, 42), Readback::Unrelated));
+        assert!(shots.reserve(1, 10, 42, "B").is_none());
+        shots.finish_save(save);
+        let next = shots.reserve(1, 10, 42, "B").unwrap();
+        assert_eq!(shots.queue(1, 42, 8, now, 8), Some(next));
+        shots.submit(next, now, 8, 129);
+        assert_eq!(shots.begin_dispatch(1, now, 129), Some((next, 8)));
+        shots.finish_dispatch(next, false);
+        assert_eq!(shots.begin_save(11), None);
+        let save = shots.begin_save(10).unwrap();
+        assert!(matches!(shots.readback(save, 42), Readback::Uncorrected));
+        shots.finish_save(save);
+        let canceled = shots.reserve(1, 10, 42, "C").unwrap();
+        assert_eq!(shots.begin_save(10), Some(canceled));
+        shots.finish_save(canceled);
+        assert!(shots.reserve(1, 10, 42, "D").is_some());
+    }
+
+    #[test]
+    fn save_return_does_not_release_a_target_still_being_drawn() {
+        let now = Instant::now();
+        let mut shots = ShotLifecycle::<u64, &str>::default();
+        let id = shots.reserve(1, 10, 42, "A").unwrap();
+        shots.queue(1, 42, 7, now, 7);
+        shots.submit(id, now, 7, 120);
+        assert_eq!(shots.begin_dispatch(1, now, 120), Some((id, 7)));
+        assert_eq!(shots.begin_save(10), Some(id));
+        shots.finish_save(id);
+        assert!(shots.reserve(1, 10, 42, "B").is_none());
+        shots.finish_dispatch(id, true);
+        assert!(shots.reserve(1, 10, 42, "B").is_some());
+    }
 
     #[test]
     fn roll_rotates_only_the_image_plane() {
@@ -254,46 +220,6 @@ mod tests {
         let mut invalid = DispatchTicket::new(now);
         invalid.submit(now, 0x8000_0000);
         assert!(!invalid.claim(now, 0x8000_0000, false));
-    }
-
-    #[test]
-    fn readback_cannot_be_replaced_by_another_shutter_before_it_finishes() {
-        let now = Instant::now();
-        let mut slot = None;
-        assert!(PendingReadback::reserve(
-            &mut slot,
-            now,
-            1,
-            2,
-            Some("address")
-        ));
-        assert!(!PendingReadback::reserve(&mut slot, now, 1, 2, None));
-        assert_eq!(PendingReadback::take(&mut slot, now, 3), None);
-        assert_eq!(
-            PendingReadback::take(&mut slot, now, 2),
-            Some(Some("address"))
-        );
-        assert!(PendingReadback::reserve(&mut slot, now, 1, 2, None));
-        assert_eq!(PendingReadback::take(&mut slot, now, 2), Some(None));
-        assert!(PendingReadback::reserve(
-            &mut slot,
-            now,
-            1,
-            2,
-            Some("aborted")
-        ));
-        let later = now + SHOT_TIMEOUT;
-        assert!(PendingReadback::reserve(
-            &mut slot,
-            later,
-            1,
-            2,
-            Some("new shot")
-        ));
-        assert_eq!(
-            PendingReadback::take(&mut slot, later, 2),
-            Some(Some("new shot"))
-        );
     }
 
     #[test]

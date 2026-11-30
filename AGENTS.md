@@ -8,9 +8,9 @@
 
 ## 実装の入口
 
-- 配布DLLは `rust/src/lib.rs` から初期化します。`photo_capture.rs` が撮影命令、描画設定の切り替え、復帰、グリフ合成を扱い、`photo_ui.rs` と `openvr_*.rs` が入退場、入力、撮影枠を扱います。
+- 配布DLLは `rust/src/lib.rs` と `rust/src/runtime.rs` から初期化します。`capture/lifecycle.rs` が撮影状態を管理します。`photo_capture/native.rs` はゲームの撮影命令・復帰・保存への接続、`photo_capture/readback.rs` は画像加工、`photo_ui.rs` と `openvr_*.rs` は入退場・入力・撮影枠を扱います。
 - `rust/src/bin/prepare_renderer.rs` と `rust/src/installer.rs` がセットアップの入口です。撮影素材は `rust/src/assets.rs` で生成し、設定の既定値は `packaging/photo_settings.json` にあります。
-- ゲーム更新時は実行ファイルのSHA-256を扱う `rust/src/pause.rs` と、フック、素材生成、セットアップの対象箇所を照合します。OpenVRの関数テーブルは対象バージョンの公式ヘッダーと照合します。旧版の動作や素材生成を比較する場合は、[設計の経緯](docs/development/history.md) から当時のソースを参照します。
+- ゲーム更新時は実行ファイルのSHA-256を扱う `rust/src/game_build.rs` と、フック、素材生成、セットアップの対象箇所を照合します。OpenVRの関数テーブルは対象バージョンの公式ヘッダーと照合します。旧版の動作や素材生成を比較する場合は、[設計の経緯](docs/development/history.md) から当時のソースを参照します。
 
 ## 仕様に関わる変更
 

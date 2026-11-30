@@ -18,7 +18,7 @@ use windows_sys::Win32::{
 
 use crate::{
     assets::{PHOTO_TEMPLATE, STOCK_PIPELINE, game_assets, sized_photo},
-    pause,
+    game_build,
     settings::{PHOTO_RESOURCE, Settings, Size},
 };
 
@@ -47,6 +47,10 @@ fn setup_lock(package: &Path) -> io::Result<fs::File> {
         .write(true)
         .share_mode(0)
         .open(package.join("setup.lock"))
+}
+
+fn exclusive_game_image(executable: &Path) -> io::Result<fs::File> {
+    OpenOptions::new().read(true).share_mode(0).open(executable)
 }
 
 pub(crate) fn preparation_pending(package: &Path) -> io::Result<bool> {
@@ -88,7 +92,7 @@ pub(crate) fn prepare_resolution(executable: &Path) -> io::Result<()> {
     if previous == desired {
         return Ok(());
     }
-    pause::verify_build(executable)?;
+    game_build::verify(executable)?;
     let mut receipt: Receipt =
         serde_json::from_slice(&fs::read(&receipt_path)?).map_err(io::Error::other)?;
     if hash_file(&binaries.join(PROXY))? != receipt.proxy
@@ -147,7 +151,6 @@ pub fn install(folder: &Path) -> io::Result<()> {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
     let executable = binaries.join("NMS.exe");
-    pause::verify_build(&executable)?;
     let game = binaries
         .parent()
         .ok_or_else(|| io::Error::other("Missing game directory"))?;
@@ -160,6 +163,14 @@ pub fn install(folder: &Path) -> io::Result<()> {
     let dimensions = package.join(DIMENSIONS);
     let targets = [&renderer, &assets, &dimensions, &proxy, &receipt_path];
     let _exclusive = setup_lock(&package)?;
+    let mut game_image = exclusive_game_image(&executable)
+        .map_err(|error| io::Error::other(format!("Cannot reserve NMS.exe for setup: {error}")))?;
+    if game_running()? {
+        return Err(io::Error::other("Close No Man's Sky before running setup"));
+    }
+    // The same read-only handle verifies the build and excludes new launches
+    // during recovery and publication, including a first install without a proxy.
+    game_build::verify_contents(&mut game_image)?;
     let journal = package.join(JOURNAL);
     Transaction {
         journal: &journal,
@@ -440,6 +451,27 @@ impl Transaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_launch_exclusion_prevents_a_new_process_until_release() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("nmsvr-launch-gate-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let executable = root.join("test-copy.exe");
+        fs::copy(std::env::current_exe()?, &executable)?;
+        let lock = exclusive_game_image(&executable)?;
+        let blocked = std::process::Command::new(&executable)
+            .arg("--list")
+            .output();
+        drop(lock);
+        let available = std::process::Command::new(&executable)
+            .arg("--list")
+            .output();
+        fs::remove_file(&executable)?;
+        fs::remove_dir(&root)?;
+        assert!(blocked.is_err());
+        assert!(available?.status.success());
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the supported game and an installed staging directory"]

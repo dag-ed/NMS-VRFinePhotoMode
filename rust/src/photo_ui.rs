@@ -1,7 +1,7 @@
 use std::{
     ffi::c_void,
-    fs, io,
-    path::{Path, PathBuf},
+    io,
+    path::PathBuf,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -11,27 +11,12 @@ use std::{
 
 use crate::{
     hooks::{self, Hook},
-    installer::DIMENSIONS,
     memory, openvr_frame, openvr_input, photo_capture, photo_lens,
-    settings::{Settings, Size},
+    settings::Settings,
 };
 
-const SCENE_SLOT: usize = 0x6f71768;
-const MODE_SLOT: usize = 0x6ef5660;
-const ALLOW_SLOT: usize = 0x5351a5b;
-pub(crate) const PHOTO_UI: usize = 0x87f9e0 + 0x1ef60;
-const STATE: usize = 0x9a4;
-const MENU_HIDDEN: usize = 0x9bd;
-const SCENE_OPTIONS: usize = 0x988;
-const INTEGER_OPTION_VTABLE: usize = 0x4b58820;
-const PLAYER: usize = 0x72ce80;
-const MODEL: usize = 0x148;
-const UI_STATE_CHANGED: usize = 0x98e3c0;
-const UI_UPDATE: usize = 0x98cf10;
-const RESET_PHOTO: usize = 0x98eb40;
-const OPEN_PHOTO: usize = 0x991330;
-const SELECT_MODEL: usize = 0x15516a0;
-const REFRESH_MODEL: usize = 0x1551a30;
+pub(crate) use crate::game_build::edition_186923::photo_ui::PHOTO_UI;
+use crate::game_build::edition_186923::photo_ui::*;
 
 static GAME: OnceLock<Game> = OnceLock::new();
 static ORIGINAL_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -295,17 +280,7 @@ pub(crate) fn game() -> Option<&'static Game> {
 }
 
 /// The caller must verify the supported game image before installing its UI hooks.
-pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Result<()> {
-    let package = config
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("Missing package path"))?;
-    let size = match fs::read_to_string(package.join(DIMENSIONS)) {
-        Ok(marker) => Some(Size::parse(&marker)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let settings = Settings::load(&config, game_exe, size)?;
+pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::Result<()> {
     let game = Game {
         base,
         config,
@@ -349,6 +324,7 @@ pub unsafe fn install(base: usize, game_exe: &Path, config: PathBuf) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     #[ignore = "requires the installed, supported copy of the game"]
@@ -360,7 +336,7 @@ mod tests {
         };
 
         let executable = PathBuf::from(std::env::var_os("NMSVR_TEST_EXE").unwrap());
-        crate::pause::verify_build(&executable).unwrap();
+        crate::game_build::verify(&executable).unwrap();
         let path: Vec<u16> = executable
             .as_os_str()
             .encode_wide()
@@ -372,7 +348,8 @@ mod tests {
             unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES) };
         assert!(!image.is_null(), "{}", io::Error::last_os_error());
         let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/photo_settings.json");
-        unsafe { install(image as usize, &executable, config.clone()) }.unwrap();
+        let settings = Settings::load(&config, &executable, None).unwrap();
+        unsafe { install(image as usize, config.clone(), settings) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_RESET.load(Ordering::Acquire), 0);

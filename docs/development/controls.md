@@ -27,7 +27,7 @@ SteamVRの `UpdateActionState` と `GetDigitalActionData` をフックする。�
 | `frame_controller` | 下十字キー `/input/dpad_down` | `quick_menu` |
 | `oculus_touch` | Y `/input/y` | `pause_menu` |
 
-短押しは離した時に1入力スナップショット分の押下を元のアクションへ渡す。550ミリ秒以上は1回だけフォトモード要求を出し、捕捉した押下・離しを二重でメニューに渡さない。取得間隔や受け取り側が400ミリ秒超止まる、アクションセットが変わる、SteamVRからエラーが返る場合は状態を中断する。写真用UIのYアクションはこの捕捉の対象外。割り当てが変更されて一致しない場合は通常の入力が通る。`enable_photo_shortcut=false` ではフックを導入しない。
+押してから離すまでの時間で判定する。短押しなら離した時に1入力スナップショット分の押下を元のアクションへ渡し、550ミリ秒以上なら離した時に1回だけフォトモード要求を出す。離してから入場することで、同じ押下が入場先の操作に引き継がれるのを防ぐ。取得間隔や受け取り側が400ミリ秒超止まる、アクションセットが変わる、SteamVRからエラーが返る場合は状態を中断する。写真用UIのYアクションはこの捕捉の対象外。割り当てが変更されて一致しない場合は通常の入力が通る。`enable_photo_shortcut=false` ではフックを導入しない。
 
 Steam Frameの長押しは過去の実機で入場を確認。Quest向けはゲームのTouchの標準割り当てとC++テストで照合し、Quest実機での入力は未確認。 [入力フック](../../rust/src/openvr_input.rs) · [状態機械と対応表](../../rust/src/button.rs) · [C++テスト](https://github.com/dag-ed/NMS-VRFinePhotoMode/blob/cc7fd56c9650451f004cb21feeb27f3bf79a8d73/native/check_photo_button.cpp)
 
@@ -59,7 +59,7 @@ SteamVRの `steamvr/dominantEye` と `GetEyeToHeadTransform` を取得する。�
 | Yメニュー非表示 | 非表示 | 省く |
 | シャッターがメニューを一時非表示 | 写真に含まない | 利用者の直前の表示選択に従う |
 
-利用者が選んだHUD非表示フラグと、シャッターが一時的に操作UIを消すフラグは別のフィールド。シャッター時点の判断とアドレスは、保存対象テクスチャと組にして保持する。同じシーンで読み戻しを待っている間は、新しいシャッターではこの値を置き換えない。フォトモードから退出した後も投入時の描画命令と読み戻しに対応する。退出直後にライブ側のメニューが描画されても、撮影用パイプラインでは `UI`、`NonSimulationUIClear`、`NonSimulationUI` を無効にする。 [保存処理](../../rust/src/photo_capture.rs)
+利用者が選んだHUD非表示フラグと、シャッターが一時的に操作UIを消すフラグは別のフィールド。シャッター時点の判断・アドレス・レンズ設定は撮影IDと組にして保持する。フォトモードから退出した後も投入時の描画命令と読み戻しに対応する。退出直後にライブ側のメニューが描画されても、撮影用パイプラインでは `UI`、`NonSimulationUIClear`、`NonSimulationUI` を無効にする。 [撮影の状態管理](../../rust/src/capture/lifecycle.rs)
 
 ## プレイヤーの全身と胸部アーマー
 

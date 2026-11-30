@@ -73,7 +73,6 @@ pub fn binding(controller: &str) -> Option<&'static Binding> {
 pub struct PhotoButton {
     started: u64,
     pub down: bool,
-    fired: bool,
     pub menu: bool,
     pub changed: bool,
     pub interrupted: bool,
@@ -97,12 +96,12 @@ impl PhotoButton {
         let mut photo = false;
         if pressed && !self.down {
             self.started = now;
-            self.fired = false;
-        } else if self.down && !self.fired {
+        } else if self.down && !pressed {
+            // Enter on release so the same press cannot activate a different
+            // action after the native switch to the Photo Mode action set.
             if now.wrapping_sub(self.started) >= 550 {
-                self.fired = true;
                 photo = true;
-            } else if !pressed {
+            } else {
                 self.menu = true;
             }
         }
@@ -126,8 +125,10 @@ mod tests {
         assert!(!button.menu && button.changed);
         assert!(!button.update(true, 200));
         assert!(!button.update(true, 749));
-        assert!(button.update(true, 750));
-        assert!(!button.update(false, 900));
+        assert!(!button.update(true, 750));
+        assert!(!button.update(true, 1900));
+        assert!(button.update(false, 2050));
+        assert!(!button.update(false, 2100));
         assert!(!button.menu && !button.changed);
     }
 

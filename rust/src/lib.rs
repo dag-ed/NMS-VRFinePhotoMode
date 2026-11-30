@@ -1,7 +1,9 @@
 #![cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 mod armour;
 mod caller;
+mod game_build;
 mod hooks;
 mod memory;
 mod openvr_frame;
@@ -11,6 +13,7 @@ mod pause;
 mod photo_capture;
 mod photo_lens;
 mod photo_ui;
+mod runtime;
 mod settings_ui;
 mod xinput;
 
@@ -30,7 +33,6 @@ use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HINSTANCE, TRUE};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::CreateThread;
 use windows_sys::core::BOOL;
@@ -73,62 +75,9 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
     if let Some(error) = RESIZE_ERROR.get() {
         debug_error("photo resolution update unavailable", error);
     }
-    let result = pause::verify_build(&executable).and_then(|()| {
-        // The executable hash was checked above. A null name selects this process's image.
-        let image = unsafe { GetModuleHandleW(null()) };
-        if image.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: The validated executable is mapped for the lifetime of this process.
-        let pause = unsafe { pause::install(image.cast()) };
-        if let Some(binaries) = executable.parent() {
-            let package = binaries.join(installer::PACKAGE);
-            let file = package.join(installer::CONFIG);
-            let chest_armour = settings::PhotoConfig::read(&file)
-                .map_or(true, |config| config.enable_vr_chest_armour);
-            if chest_armour && let Err(error) = unsafe { armour::install(image.cast()) } {
-                debug_error("chest armour unavailable", &error);
-            }
-            if file.is_file() {
-                let controls = installer::preparation_pending(&package).and_then(|pending| {
-                    if pending {
-                        return Err(io::Error::other(
-                            "The photo setup must finish before loading",
-                        ));
-                    }
-                    unsafe { photo_ui::install(image as usize, &executable, file.clone()) }
-                });
-                let runtime = controls.and_then(|()| {
-                    let (settings, _) = photo_ui::game()
-                        .and_then(|game| game.camera())
-                        .ok_or_else(|| io::Error::other("Photo settings unavailable"))?;
-                    if let Err(error) = unsafe {
-                        settings_ui::install(image as usize, file, executable.clone(), settings)
-                    } {
-                        debug_error("VR photo settings menu unavailable", &error);
-                    }
-                    let data = binaries
-                        .parent()
-                        .ok_or_else(|| io::Error::other("Missing game directory"))?;
-                    let art = package.join("vr_photo/assets");
-                    unsafe {
-                        photo_capture::install(
-                            image as usize,
-                            &art,
-                            &data.join("GAMEDATA"),
-                            settings.size,
-                        )
-                    }
-                });
-                if let Err(error) = runtime {
-                    debug_error("capture initialization failed", &error);
-                }
-            }
-        }
-        pause
-    });
-    if let Err(error) = result {
-        debug_error("native photo pause unavailable", &error);
+    match game_build::VerifiedGame::current() {
+        Ok(game) => runtime::install(&game, &executable),
+        Err(error) => debug_error("VR photo mod unavailable", &error),
     }
     0
 }
