@@ -142,6 +142,17 @@ enum PreviewObservation {
 }
 
 impl State {
+    fn own_stage_for_dispatch(
+        &mut self,
+        id: DrawId,
+        activate: impl FnOnce(&mut PhotoStage) -> bool,
+    ) -> RenderCompletion {
+        // Even a failed activation can leave work for this dispatch to
+        // restore. Another invocation cannot acquire the stage meanwhile.
+        self.executing = true;
+        RenderCompletion::Draw(id, activate(&mut self.stage))
+    }
+
     fn observe_preview_dispatch(&mut self, command: u64) -> Option<PreviewObservation> {
         if let Some(id) = self.preview.draw.begin_uncorrected_dispatch(command) {
             return Some(PreviewObservation::Submitted(id));
@@ -764,12 +775,11 @@ impl Capture {
                     .map(RenderCompletion::ObservedPreview);
             };
             let (source, stage) = (draw.source, draw.stage);
-            let corrected = state
-                .stage
-                .activate(&mut engine, source, stage, draw.focus, draw.lens_flare)
-                .is_ok();
-            state.executing = corrected;
-            Some(RenderCompletion::Draw(id, corrected))
+            Some(state.own_stage_for_dispatch(id, |stage_state| {
+                stage_state
+                    .activate(&mut engine, source, stage, draw.focus, draw.lens_flare)
+                    .is_ok()
+            }))
         })();
         self.refresh_dispatch_work(&state, now);
         drawing
@@ -1084,6 +1094,19 @@ mod tests {
         ));
         state.preview.draw.finish_save(shot);
         assert!(!state.preview.draw.is_active());
+    }
+
+    #[test]
+    fn failed_stage_activation_keeps_its_restore_owner_until_dispatch_returns() {
+        let mut state = State::default();
+        let shot = ShotLifecycle::<(), ()>::default()
+            .reserve(1, 2, 3, ())
+            .unwrap();
+        assert!(matches!(
+            state.own_stage_for_dispatch(DrawId::Preview(shot), |_| false),
+            RenderCompletion::Draw(DrawId::Preview(id), false) if id == shot
+        ));
+        assert!(state.executing);
     }
 
     #[test]

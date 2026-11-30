@@ -101,7 +101,6 @@ impl<K: PartialEq> Schedule<K> {
 
     pub(crate) fn close(&mut self) {
         self.shown = None;
-        self.next = None;
         if let Some(job) = &mut self.job {
             job.visible = false;
         }
@@ -181,6 +180,17 @@ mod tests {
         let next = attempt(&mut time, now + INTERVAL, 1).unwrap();
         assert!(!time.finish(first, true));
         assert!(time.finish(next, true));
+    }
+
+    #[test]
+    fn toggling_preview_does_not_bypass_the_sampling_interval() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        let old = attempt(&mut schedule, now, 1).unwrap();
+        assert!(schedule.finish(old, true));
+        schedule.close();
+        assert!(attempt(&mut schedule, now + INTERVAL / 2, 1).is_none());
+        assert!(attempt(&mut schedule, now + INTERVAL, 1).is_some());
     }
 
     #[test]
