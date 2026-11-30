@@ -24,6 +24,7 @@ static ORIGINAL_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_RESET: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SELECT: AtomicUsize = AtomicUsize::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_SCENE: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Game {
     base: usize,
@@ -33,7 +34,6 @@ pub(crate) struct Game {
 
 struct Session {
     settings: Settings,
-    active: bool,
     origin: Option<[f32; 3]>,
     frame_angles: Option<(f32, f32)>,
     menu: photo_menu::Follow,
@@ -103,7 +103,7 @@ impl Game {
     pub(crate) fn camera(&self) -> Option<(Settings, Option<[f32; 3]>)> {
         let session = self.session.lock().ok()?;
         let mut settings = session.settings;
-        if session.active {
+        if ACTIVE_SCENE.load(Ordering::Acquire) != 0 {
             settings.vertical_fov = photo_lens::fov();
         }
         Some((settings, session.origin))
@@ -124,6 +124,43 @@ impl Game {
             let refresh: ObjectFn = unsafe { std::mem::transmute(self.base + REFRESH_MODEL) };
             unsafe { refresh(model as _) };
         }
+    }
+
+    fn leave_photo(&self, owner: usize) {
+        let Ok(mut session) = self.session.lock() else {
+            return;
+        };
+        if ACTIVE_SCENE.load(Ordering::Acquire) != owner {
+            return;
+        }
+        ACTIVE_SCENE.store(0, Ordering::Release);
+        session.hide_frame();
+        let mut menu = std::mem::take(&mut session.menu);
+        session.origin = None;
+        drop(session);
+        // When the scene was replaced, even reading the old menu handles is
+        // unsafe. The old roots belong to the outgoing scene.
+        if self.scene() == Some(owner) {
+            menu.exit(self.base, owner);
+            self.change_body(owner, false);
+        } else {
+            OWNER.store(0, Ordering::Release);
+        }
+        photo_capture::exit();
+    }
+}
+
+fn lost_owner(owner: usize, current: Option<usize>) -> Option<usize> {
+    (owner != 0 && current != Some(owner)).then_some(owner)
+}
+
+pub(crate) fn check_owner() {
+    let owner = ACTIVE_SCENE.load(Ordering::Acquire);
+    if owner != 0
+        && let Some(game) = game()
+        && !game.photo_active(owner, true)
+    {
+        game.leave_photo(owner);
     }
 }
 
@@ -187,37 +224,32 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
         return;
     }
     let active = matches!(next, 1 | 2);
-    game.change_body(scene, active);
+    let owner = ACTIVE_SCENE.load(Ordering::Acquire);
+    if let Some(old) = lost_owner(owner, active.then_some(scene)) {
+        game.leave_photo(old);
+    }
+    if !active {
+        return;
+    }
+    game.change_body(scene, true);
     let Ok(mut session) = game.session.lock() else {
         return;
     };
-    if active {
-        if !session.active {
-            let _ = session.settings.reload_photo_defaults(&game.config);
-            // The original transition has initialized the native editor.
-            unsafe {
-                photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov)
-            };
-        }
-        if session.origin.is_none() {
-            let mut origin = [0.0; 3];
-            if matches!(unsafe { openvr_frame::photo_eye(&mut origin) }, 0 | 1) {
-                session.origin = Some(origin);
-            }
-        }
-        session.update_frame(ui);
-    } else {
-        session.hide_frame();
-        session.menu.exit(game.base, scene);
-        session.origin = None;
+    if ACTIVE_SCENE.load(Ordering::Acquire) == 0 {
+        let _ = session.settings.reload_photo_defaults(&game.config);
+        // The original transition has initialized the native editor.
+        unsafe { photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov) };
+        ACTIVE_SCENE.store(scene, Ordering::Release);
     }
-    session.active = active;
+    if session.origin.is_none() {
+        let mut origin = [0.0; 3];
+        if matches!(unsafe { openvr_frame::photo_eye(&mut origin) }, 0 | 1) {
+            session.origin = Some(origin);
+        }
+    }
+    session.update_frame(ui);
     drop(session);
-    if active {
-        photo_capture::prepare(false);
-    } else {
-        photo_capture::exit();
-    }
+    photo_capture::prepare(false);
 }
 
 unsafe extern "system" fn reset_photo(ui: *mut c_void) {
@@ -241,7 +273,10 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
         return;
     };
     photo_capture::prepare(true);
-    if matches!(integer(ui as usize + STATE), Some(1 | 2)) {
+    let photo_state = integer(ui as usize + STATE);
+    let active =
+        ACTIVE_SCENE.load(Ordering::Acquire) == scene && matches!(photo_state, Some(1 | 2));
+    if active {
         photo_capture::prepare(false);
         photo_capture::preview_tick(game, scene, ui as usize);
     }
@@ -249,9 +284,9 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
     let Ok(mut session) = game.session.lock() else {
         return;
     };
-    session.update_frame(ui);
-    if session.active {
-        let editing = integer(ui as usize + STATE) == Some(1);
+    if active {
+        session.update_frame(ui);
+        let editing = photo_state == Some(1);
         session
             .menu
             .update(game.base, scene, editing && game.menu_visible(ui as usize));
@@ -295,7 +330,6 @@ pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::R
         config,
         session: Mutex::new(Session {
             settings,
-            active: false,
             origin: None,
             frame_angles: None,
             menu: photo_menu::Follow::default(),
@@ -335,6 +369,14 @@ pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::R
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn verifies_the_owner_even_when_the_stock_exit_notification_is_missing() {
+        assert_eq!(lost_owner(0, Some(42)), None);
+        assert_eq!(lost_owner(42, Some(42)), None);
+        assert_eq!(lost_owner(42, None), Some(42));
+        assert_eq!(lost_owner(42, Some(43)), Some(42));
+    }
 
     #[test]
     #[ignore = "requires the installed, supported copy of the game"]

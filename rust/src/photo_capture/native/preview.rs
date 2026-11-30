@@ -8,7 +8,11 @@ use half::f16;
 thread_local! {
     pub(super) static REQUEST: Cell<Option<PreviewId>> = const { Cell::new(None) };
     static DISPLAYING: Cell<bool> = const { Cell::new(false) };
+    static RECOVER_AFTER: Cell<Option<Instant>> = const { Cell::new(None) };
 }
+
+static SCREENSHOT_UPDATE: AtomicUsize = AtomicUsize::new(0);
+const QUEUE_GRACE: Duration = Duration::from_secs(2);
 
 pub(super) struct Preview {
     size: Size,
@@ -32,12 +36,14 @@ pub(super) struct PreviewState {
 struct ViewKey {
     pose: Pose,
     options: PhotoOptions,
+    include_address: bool,
 }
 
 struct Job {
     id: PreviewId,
     scene: usize,
     texture: usize,
+    pose: Pose,
 }
 
 type ScreenshotQueue = unsafe extern "system" fn() -> usize;
@@ -49,7 +55,62 @@ type QueueScreenshot = unsafe extern "system" fn(
     extern "system" fn(usize),
     usize,
     u8,
-);
+) -> u32;
+type UpdateScreenshots = unsafe extern "system" fn(usize);
+
+pub(super) fn update_hook(base: usize) -> Hook {
+    Hook {
+        target: base + UPDATE_SCREENSHOTS,
+        detour: update_screenshots as *const () as usize,
+        original: &SCREENSHOT_UPDATE,
+    }
+}
+
+extern "system" fn update_screenshots(queue: usize) {
+    photo_ui::check_owner();
+    let original: UpdateScreenshots =
+        unsafe { std::mem::transmute(SCREENSHOT_UPDATE.load(Ordering::Acquire)) };
+    unsafe { original(queue) };
+    if RECOVER_AFTER
+        .get()
+        .is_some_and(|deadline| Instant::now() >= deadline)
+        && let Some(capture) = CAPTURE.get()
+    {
+        capture.reconcile_preview(queue);
+    }
+}
+
+fn queue_contains(queue: usize, id: PreviewId) -> Option<bool> {
+    // Read only on the thread that just processed this verified native queue.
+    // Check its vector header and match both callback addresses and their token.
+    let header = memory::read::<16>(queue.checked_add(0x10)? as *const u8).ok()?;
+    let capacity = u32::from_le_bytes(header[..4].try_into().ok()?);
+    let count = u32::from_le_bytes(header[4..8].try_into().ok()?);
+    let entries = usize::from_le_bytes(header[8..].try_into().ok()?);
+    if count > capacity || count > 128 || (count != 0 && entries == 0) {
+        return None;
+    }
+    let expected = [
+        render_preview as *const () as usize,
+        read_preview as *const () as usize,
+        id.0 as usize,
+    ];
+    for index in 0..count as usize {
+        let offset = index * 0x140 + 0x110;
+        let words = memory::read::<24>(entries.checked_add(offset)? as *const u8).ok()?;
+        if words
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .copied()
+            .map(usize::from_le_bytes)
+            .eq(expected)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
 
 impl Preview {
     pub(super) fn new(photo_size: Size, installed: bool) -> Self {
@@ -116,6 +177,11 @@ impl PreviewState {
         });
         Some((job, effects))
     }
+
+    fn abandon(&mut self, id: PreviewId) {
+        self.complete(id);
+        self.schedule.finish(id, false);
+    }
 }
 
 pub(super) fn close() {
@@ -144,29 +210,24 @@ pub(crate) fn preview_tick(game: &photo_ui::Game, scene: usize, ui: usize) {
         return;
     };
     DISPLAYING.set(true);
+    capture.publish_preview();
+    let now = Instant::now();
+    if !capture.state.lock().is_ok_and(|mut state| {
+        !state.shots.is_active()
+            && !state.executing
+            && !state.preview.draw.is_active()
+            && state.preview.schedule.sample(now)
+    }) {
+        return;
+    }
     capture.prepare_resource(
         &capture.preview.resource,
         c"PIPELINES/NMSVR_PHOTO_PREVIEW.BIN",
     );
-    capture.publish_preview();
-    if !capture.state.lock().is_ok_and(|state| {
-        state.preview.schedule.ready(Instant::now()) && !state.shots.is_active() && !state.executing
-    }) {
-        return;
-    }
     let Some(node) = u32_at(scene + PHOTO_CAMERA_NODE).filter(|node| valid_node(*node)) else {
         return;
     };
-    let Some(source) = u32_at(ui + 0x74) else {
-        return;
-    };
-    if capture
-        .ready_resource(&capture.preview.resource, source)
-        .is_none()
-    {
-        return;
-    }
-    let Some(options) = capture.options(game, scene, ui) else {
+    let Some((options, include_address)) = capture.optics(game, ui) else {
         return;
     };
     let mut pose = Pose([[0.0; 4]; 4]);
@@ -178,7 +239,18 @@ pub(crate) fn preview_tick(game: &photo_ui::Game, scene: usize, ui: usize) {
     {
         return;
     }
-    let Some(id) = capture.reserve_preview(scene, pose, options) else {
+    let Some(pose) = pose
+        .from_eye(options.origin.unwrap_or([0.0; 3]))
+        .map(|pose| pose.rolled(options.roll))
+    else {
+        return;
+    };
+    let view = ViewKey {
+        pose,
+        options,
+        include_address,
+    };
+    let Some(id) = capture.reserve_preview(scene, ui, now, view) else {
         return;
     };
     capture.queue_preview(id);
@@ -199,6 +271,9 @@ extern "system" fn render_preview(token: usize) {
         else {
             return;
         };
+        if state.shots.is_active() {
+            return;
+        }
         job.scene
     };
     if !photo_ui::game().is_some_and(|game| game.photo_active(scene, true)) {
@@ -220,28 +295,51 @@ impl Capture {
     fn reserve_preview(
         &self,
         scene: usize,
-        pose: Pose,
-        options: PhotoOptions,
+        ui: usize,
+        now: Instant,
+        view: ViewKey,
     ) -> Option<PreviewId> {
+        if !self
+            .state
+            .lock()
+            .ok()?
+            .preview
+            .schedule
+            .needs_draw(now, &view)
+        {
+            return None;
+        }
+        self.ready_resource(&self.preview.resource, u32_at(ui + 0x74)?)?;
         let target = self.preview.target()?;
         let texture = unsafe { (self.engine.resolve)(target, 0) };
         if !self.preview.owns_texture(texture) {
             return None;
         }
+        let mut options = view.options.clone();
+        if view.include_address {
+            options.effects.address = self.address(scene);
+        }
         let mut state = self.state.lock().ok()?;
-        if state.preview.job.is_some() || state.shots.is_active() || state.executing {
+        if state.shots.is_active() || state.executing || state.preview.draw.is_active() {
             return None;
         }
         let preview = &mut state.preview;
-        let id = preview.schedule.start(
-            Instant::now(),
-            ViewKey {
-                pose,
-                options: options.clone(),
-            },
-        )?;
-        preview.draw.reserve(scene, scene, texture, options)?;
-        preview.job = Some(Job { id, scene, texture });
+        let pose = view.pose;
+        let id = preview.schedule.start(now, view)?;
+        if preview
+            .draw
+            .reserve(scene, scene, texture, options)
+            .is_none()
+        {
+            preview.schedule.finish(id, false);
+            return None;
+        }
+        preview.job = Some(Job {
+            id,
+            scene,
+            texture,
+            pose,
+        });
         Some(id)
     }
 
@@ -253,6 +351,7 @@ impl Capture {
         if queue != 0 && target != 0 {
             // Use the native screenshot queue so that capture preparation and
             // readback run at the renderer's own frame boundaries.
+            RECOVER_AFTER.set(Some(Instant::now() + QUEUE_GRACE));
             unsafe {
                 enqueue(
                     queue,
@@ -265,9 +364,24 @@ impl Capture {
                 )
             };
         } else if let Ok(mut state) = self.state.lock() {
-            state.preview.complete(id);
-            state.preview.schedule.finish(id, false);
+            state.preview.abandon(id);
         }
+    }
+
+    fn reconcile_preview(&self, queue: usize) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if let Some(job) = &state.preview.job {
+            if queue_contains(queue, job.id) != Some(false) {
+                RECOVER_AFTER.set(Some(Instant::now() + QUEUE_GRACE));
+                return;
+            }
+            let id = job.id;
+            state.preview.abandon(id);
+            self.refresh_dispatch_work(&state, Instant::now());
+        }
+        RECOVER_AFTER.set(None);
     }
 
     pub(super) fn preview_view(&self, view: View, id: PreviewId) -> Option<PhotoView> {
@@ -278,7 +392,10 @@ impl Capture {
             return None;
         }
         let preview = &mut state.preview;
-        let job = preview.job.as_ref().filter(|job| job.id == id)?;
+        let job = preview
+            .job
+            .as_ref()
+            .filter(|job| job.id == id && preview.schedule.accepts(id))?;
         if view.hmd == 0
             || view.pose.is_null()
             || view.context != job.scene + 0x930df0
@@ -287,7 +404,7 @@ impl Capture {
             return None;
         }
         let options = preview.draw.effects(job.scene, job.texture)?;
-        let pose = adjusted_pose(view.pose, options)?;
+        let pose = job.pose;
         let fov = options.fov;
         let draw = DrawPlan {
             source: view.pipeline,
@@ -319,9 +436,12 @@ impl Capture {
         let Some((job, options)) = preview.complete(id) else {
             return;
         };
+        RECOVER_AFTER.set(None);
         let (Some(options), true) = (
             options,
-            preview.schedule.accepts(job.id) && self.preview.owns_texture(job.texture),
+            preview.schedule.accepts(job.id)
+                && photo_ui::game().is_some_and(|game| game.photo_active(job.scene, true))
+                && self.preview.owns_texture(job.texture),
         ) else {
             preview.schedule.finish(job.id, false);
             return;
@@ -400,5 +520,86 @@ impl Capture {
             preview.rgba = rgba;
             preview.schedule.finish(id, visible);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abandoned_native_job_cannot_release_a_target_during_dispatch() {
+        let now = Instant::now();
+        let mut preview = PreviewState::default();
+        let pose = Pose([[0.0; 4]; 4]);
+        let options = PhotoOptions {
+            effects: PhotoEffects {
+                address: None,
+                vignette: 0,
+            },
+            origin: None,
+            fov: 60.0,
+            roll: 0.0,
+            focus: 0,
+            lens_flare: false,
+        };
+        let key = ViewKey {
+            pose,
+            options: options.clone(),
+            include_address: false,
+        };
+        let id = preview.schedule.start(now, key).unwrap();
+        preview.job = Some(Job {
+            id,
+            scene: 5,
+            texture: 9,
+            pose,
+        });
+        assert!(preview.draw.reserve(5, 5, 9, options.clone()).is_some());
+        let draw = DrawPlan {
+            source: 1,
+            stage: Stage {
+                pipeline: 2,
+                index: 0,
+            },
+            focus: 0,
+            lens_flare: false,
+        };
+        let shot = preview.draw.queue(5, 9, 3, now, draw).unwrap();
+        preview.draw.submit(shot, now, 3, 4);
+        assert!(preview.draw.begin_dispatch(5, now, 4).is_some());
+        preview.schedule.close();
+        preview.abandon(id);
+        assert!(preview.job.is_none());
+        assert!(!preview.schedule.accepts(id));
+        assert!(preview.draw.reserve(5, 5, 9, options.clone()).is_none());
+        preview.draw.finish_dispatch(shot, true);
+        assert!(preview.draw.reserve(5, 5, 9, options).is_some());
+    }
+
+    #[test]
+    fn native_queue_checks_both_callback_owners_and_the_token() {
+        let mut queue = [0u8; 0x20];
+        let mut entries = [0u8; 0x280];
+        queue[0x10..0x14].copy_from_slice(&2u32.to_le_bytes());
+        queue[0x14..0x18].copy_from_slice(&2u32.to_le_bytes());
+        queue[0x18..0x20].copy_from_slice(&(entries.as_mut_ptr() as usize).to_le_bytes());
+        for (offset, word) in [
+            (0x110, 1),
+            (0x118, read_preview as *const () as usize),
+            (0x120, 7),
+            (0x250, render_preview as *const () as usize),
+            (0x258, read_preview as *const () as usize),
+            (0x260, 9),
+        ] {
+            entries[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        let address = queue.as_ptr() as usize;
+        assert_eq!(queue_contains(address, PreviewId(9)), Some(true));
+        assert_eq!(queue_contains(address, PreviewId(7)), Some(false));
+        queue[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(queue_contains(address, PreviewId(9)), Some(false));
+        queue[0x14..0x18].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(queue_contains(address, PreviewId(9)), None);
     }
 }

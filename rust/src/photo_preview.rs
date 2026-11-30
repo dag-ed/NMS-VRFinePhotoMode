@@ -4,6 +4,7 @@ use crate::settings::Size;
 
 const MAX_SIDE: u32 = 640;
 const INTERVAL: Duration = Duration::from_millis(300);
+const STATIONARY_REFRESH: Duration = Duration::from_millis(1200);
 
 pub(crate) fn preview_size(photo: Size) -> Size {
     let longest = photo.width().max(photo.height());
@@ -18,16 +19,23 @@ pub(crate) fn preview_size(photo: Size) -> Size {
 pub(crate) struct PreviewId(pub(crate) u64);
 
 pub(crate) struct Schedule<K> {
-    last: Option<K>,
+    shown: Option<(K, Instant)>,
     next: Option<Instant>,
     sequence: u64,
-    job: Option<(PreviewId, bool)>,
+    job: Option<Pending<K>>,
+}
+
+struct Pending<K> {
+    id: PreviewId,
+    view: K,
+    started: Instant,
+    visible: bool,
 }
 
 impl<K> Default for Schedule<K> {
     fn default() -> Self {
         Self {
-            last: None,
+            shown: None,
             next: None,
             sequence: 0,
             job: None,
@@ -36,45 +44,60 @@ impl<K> Default for Schedule<K> {
 }
 
 impl<K: PartialEq> Schedule<K> {
-    pub(crate) fn ready(&self, now: Instant) -> bool {
-        self.job.is_none() && self.next.is_none_or(|next| now >= next)
+    pub(crate) fn sample(&mut self, now: Instant) -> bool {
+        if self.job.is_some() || self.next.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next = Some(now + INTERVAL);
+        true
+    }
+
+    pub(crate) fn needs_draw(&self, now: Instant, view: &K) -> bool {
+        self.job.is_none()
+            && self
+                .shown
+                .as_ref()
+                .is_none_or(|(shown, since)| shown != view || now >= *since + STATIONARY_REFRESH)
     }
 
     pub(crate) fn start(&mut self, now: Instant, view: K) -> Option<PreviewId> {
-        if !self.ready(now) || self.last.as_ref() == Some(&view) {
+        if !self.needs_draw(now, &view) {
             return None;
         }
-        self.last = Some(view);
-        self.next = Some(now + INTERVAL);
         self.sequence = self.sequence.wrapping_add(1);
         let id = PreviewId(self.sequence);
-        self.job = Some((id, true));
+        self.job = Some(Pending {
+            id,
+            view,
+            started: now,
+            visible: true,
+        });
         Some(id)
     }
 
     pub(crate) fn accepts(&self, id: PreviewId) -> bool {
-        self.job == Some((id, true))
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.id == id && job.visible)
     }
 
     pub(crate) fn finish(&mut self, id: PreviewId, success: bool) -> bool {
-        let Some((current, visible)) = self.job else {
-            return false;
-        };
-        if current != id {
+        if self.job.as_ref().is_none_or(|job| job.id != id) {
             return false;
         }
-        self.job = None;
-        if !success {
-            self.last = None;
+        let pending = self.job.take().unwrap();
+        if pending.visible && success {
+            self.shown = Some((pending.view, pending.started));
+            return true;
         }
-        visible && success
+        false
     }
 
     pub(crate) fn close(&mut self) {
-        self.last = None;
+        self.shown = None;
         self.next = None;
-        if let Some((_, visible)) = &mut self.job {
-            *visible = false;
+        if let Some(job) = &mut self.job {
+            job.visible = false;
         }
     }
 }
@@ -82,6 +105,17 @@ impl<K: PartialEq> Schedule<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attempt<K: PartialEq>(
+        schedule: &mut Schedule<K>,
+        now: Instant,
+        view: K,
+    ) -> Option<PreviewId> {
+        schedule
+            .sample(now)
+            .then(|| schedule.start(now, view))
+            .flatten()
+    }
 
     #[test]
     fn preview_dimensions_are_bounded_and_keep_the_source_aspect() {
@@ -107,27 +141,62 @@ mod tests {
     fn preview_coalesces_changes_without_queueing_old_views() {
         let now = Instant::now();
         let mut time = Schedule::default();
-        let first = time.start(now, 1).unwrap();
-        assert!(time.start(now + INTERVAL, 2).is_none());
+        let first = attempt(&mut time, now, 1).unwrap();
+        assert!(attempt(&mut time, now + INTERVAL, 2).is_none());
         assert!(time.finish(first, true));
-        assert!(time.start(now + INTERVAL / 2, 2).is_none());
-        assert!(time.start(now + INTERVAL, 1).is_none());
-        let latest = time.start(now + INTERVAL, 3).unwrap();
+        assert!(attempt(&mut time, now + INTERVAL / 2, 2).is_none());
+        assert!(attempt(&mut time, now + INTERVAL, 1).is_none());
+        let latest = attempt(&mut time, now + INTERVAL * 2, 3).unwrap();
         assert_ne!(first, latest);
         assert!(time.finish(latest, true));
-        assert!(time.start(now + INTERVAL * 2, 3).is_none());
+        assert!(attempt(&mut time, now + INTERVAL * 3, 3).is_none());
     }
 
     #[test]
     fn closing_drops_late_images_and_waits_for_the_in_flight_draw() {
         let now = Instant::now();
         let mut time = Schedule::default();
-        let first = time.start(now, 1).unwrap();
+        let first = attempt(&mut time, now, 1).unwrap();
         time.close();
-        assert!(time.start(now + INTERVAL, 1).is_none());
+        assert!(attempt(&mut time, now + INTERVAL, 1).is_none());
         assert!(!time.finish(first, true));
-        let next = time.start(now + INTERVAL, 1).unwrap();
+        let next = attempt(&mut time, now + INTERVAL, 1).unwrap();
         assert!(!time.finish(first, true));
         assert!(time.finish(next, true));
+    }
+
+    #[test]
+    fn a_stationary_camera_refreshes_stock_scene_effects() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        let first = attempt(&mut schedule, now, "same pose and lens").unwrap();
+        assert!(schedule.finish(first, true));
+        assert!(attempt(&mut schedule, now + INTERVAL, "same pose and lens").is_none());
+        assert!(attempt(&mut schedule, now + INTERVAL * 4, "same pose and lens").is_some());
+    }
+
+    #[test]
+    fn unchanged_and_unavailable_frames_also_throttle_native_sampling() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        let first = attempt(&mut schedule, now, 1).unwrap();
+        assert!(schedule.finish(first, true));
+        assert!(attempt(&mut schedule, now + INTERVAL, 1).is_none());
+        assert!(!schedule.sample(now + INTERVAL + Duration::from_millis(1)));
+        assert!(schedule.sample(now + INTERVAL * 2));
+        // No camera or pipeline was ready for this sample.
+        assert!(!schedule.sample(now + INTERVAL * 2 + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn returning_to_the_starting_pose_can_replace_an_intermediate_frame() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        let old = attempt(&mut schedule, now, 1).unwrap();
+        assert!(schedule.finish(old, true));
+        let moved = attempt(&mut schedule, now + INTERVAL, 2).unwrap();
+        assert!(attempt(&mut schedule, now + INTERVAL * 2, 1).is_none());
+        assert!(schedule.finish(moved, true));
+        assert!(attempt(&mut schedule, now + INTERVAL * 2, 1).is_some());
     }
 }

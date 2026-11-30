@@ -778,24 +778,29 @@ impl Capture {
     }
 
     fn options(&self, game: &photo_ui::Game, scene: usize, ui: usize) -> Option<PhotoOptions> {
+        let (mut options, include_address) = self.optics(game, ui)?;
+        if include_address {
+            options.effects.address = self.address(scene);
+        }
+        Some(options)
+    }
+
+    fn optics(&self, game: &photo_ui::Game, ui: usize) -> Option<(PhotoOptions, bool)> {
         let (settings, origin) = game.camera()?;
-        let address =
-            if self.art.is_some() && game.menu_visible(ui) && settings.options.include_glyphs {
-                self.address(scene)
-            } else {
-                None
-            };
-        Some(PhotoOptions {
-            effects: PhotoEffects {
-                address,
-                vignette: game.vignette_percent(ui).unwrap_or(0),
+        Some((
+            PhotoOptions {
+                effects: PhotoEffects {
+                    address: None,
+                    vignette: game.vignette_percent(ui).unwrap_or(0),
+                },
+                origin,
+                fov: settings.vertical_fov,
+                roll: photo_lens::roll(),
+                focus: photo_lens::focus().selector(),
+                lens_flare: photo_lens::lens_flare(),
             },
-            origin,
-            fov: settings.vertical_fov,
-            roll: photo_lens::roll(),
-            focus: photo_lens::focus().selector(),
-            lens_flare: photo_lens::lens_flare(),
-        })
+            self.art.is_some() && game.menu_visible(ui) && settings.options.include_glyphs,
+        ))
     }
 
     /// Only called from the verified stock save window, which owns the readback.
@@ -898,6 +903,7 @@ pub(crate) unsafe fn install(
         (READBACK_RETURN, READBACK_FN),
         (SCREENSHOT_QUEUE_RETURN, SCREENSHOT_QUEUE),
         (QUEUE_SCREENSHOT_RETURN, QUEUE_SCREENSHOT),
+        (UPDATE_SCREENSHOTS_RETURN, UPDATE_SCREENSHOTS),
     ] {
         let call = memory::read::<5>((base + after - 5) as *const u8)?;
         if call[0] != 0xe8
@@ -961,6 +967,7 @@ pub(crate) unsafe fn install(
                 detour: save as *const () as usize,
                 original: &SAVE,
             },
+            preview::update_hook(base),
         ])
     }?;
     CAPTURE

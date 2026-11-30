@@ -33,6 +33,8 @@ pub(crate) mod capture {
     pub(crate) const SCREENSHOT_QUEUE_RETURN: usize = 0x98dd3c;
     pub(crate) const QUEUE_SCREENSHOT: usize = 0x2dff870;
     pub(crate) const QUEUE_SCREENSHOT_RETURN: usize = 0x98dd6c;
+    pub(crate) const UPDATE_SCREENSHOTS: usize = 0x2dffec0;
+    pub(crate) const UPDATE_SCREENSHOTS_RETURN: usize = 0x33f5bc;
     pub(crate) const COMPACT_ADDRESS: usize = 0x167d820;
     pub(crate) const PLANET_FOR_POINT: usize = 0x2c8920;
     pub(crate) const GALAXY_NAME: usize = 0x1385aa0;
