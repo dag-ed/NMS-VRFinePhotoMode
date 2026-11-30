@@ -322,14 +322,19 @@ unsafe extern "system" fn digital(
         .iter()
         .zip(&state.controls)
         .find(|&(&candidate, control)| candidate == action && control.captured)
-        && (data.state == 0 || data.origin == 0 || data.origin == control.origin)
     {
+        rewrite_digital(data, control);
+    }
+    error
+}
+
+fn rewrite_digital(data: &mut DigitalAction, control: &Control) {
+    if data.origin == 0 || data.origin == control.origin {
         data.state = control.button.menu.into();
         data.changed = control.button.changed.into();
         data.origin = control.origin;
         data.update_time = 0.0;
     }
-    error
 }
 
 fn initialize(selection: ShortcutBinding) -> Option<(&'static Input, InputBinding)> {
@@ -432,6 +437,49 @@ pub(crate) extern "C" fn take_photo_button() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_the_other_hands_press_and_release() {
+        let control = Control {
+            captured: true,
+            origin: 42,
+            ..Default::default()
+        };
+        for pressed in [true, false] {
+            let mut other = DigitalAction {
+                active: 1,
+                origin: 17,
+                state: pressed.into(),
+                changed: 1,
+                update_time: -0.25,
+            };
+            rewrite_digital(&mut other, &control);
+            assert_eq!(other.origin, 17);
+            assert_eq!(other.state, u8::from(pressed));
+            assert_eq!(other.changed, 1);
+            assert_eq!(other.update_time, -0.25);
+        }
+    }
+
+    #[test]
+    fn preserves_the_short_press_pulse_for_captured_and_empty_origins() {
+        let mut control = Control {
+            captured: true,
+            origin: 42,
+            ..Default::default()
+        };
+        control.button.menu = true;
+        control.button.changed = true;
+        for origin in [0, 42] {
+            let mut data = DigitalAction {
+                active: 1,
+                origin,
+                ..Default::default()
+            };
+            rewrite_digital(&mut data, &control);
+            assert_eq!((data.origin, data.state, data.changed), (42, 1, 1));
+        }
+    }
 
     fn entry(device: &CStr, path: &CStr, mode: &CStr, slot: &CStr) -> BindingInfo {
         let mut binding = unsafe { std::mem::zeroed::<BindingInfo>() };
