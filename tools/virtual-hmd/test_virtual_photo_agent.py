@@ -96,6 +96,50 @@ class VirtualPhotoAgentTests(unittest.TestCase):
         self.agent.handle(dict(command, expect_state="title"))
         self.input.assert_called_once()
 
+    def test_points_at_the_ocr_line_center_without_pressing(self):
+        state = self.mirror.request.return_value
+        state.update(width=800, height=600, pointing={"projection": [-1, 1, -1, 1]})
+        observed = self.agent.handle({"op": "observe"})
+        command = {"op": "point", "frame": observed["frame"], "term": "オプション", "depth_m": 1.4}
+        with patch("virtual_photo_agent.aim_at_pixel", return_value=(18.0, -3.0)) as aim:
+            self.agent.handle(command)
+        aim.assert_called_once_with(state["pointing"], (800, 600), (56.0, 26.0), 1.4, "right")
+        self.input.assert_called_once_with(["right", "--aim", "18.0", "-3.0"])
+        with self.assertRaisesRegex(ValueError, "fresh observation"):
+            self.agent.handle(command)
+
+    def test_point_rejects_missing_depth_or_ambiguous_text(self):
+        self.ocr.return_value["lines"].append({"text": "オプション", "box": [0, 0, 50, 10]})
+        self.mirror.request.return_value.update(width=800, height=600, pointing={"projection": [-1, 1, -1, 1]})
+        observed = self.agent.handle({"op": "observe"})
+        command = {"op": "point", "frame": observed["frame"], "term": "オプション"}
+        with self.assertRaisesRegex(ValueError, "depth_m"):
+            self.agent.handle(command)
+        with self.assertRaisesRegex(ValueError, "unique OCR line"):
+            self.agent.handle(dict(command, depth_m=1.4))
+        self.input.assert_not_called()
+
+    def test_points_at_a_pixel_only_while_the_game_has_focus(self):
+        self.mirror.request.return_value.update(width=800, height=600, pointing={
+            "projection": [-1, 1, -1, 1],
+            "eye_to_tracking": [[1, 0, 0, -0.032], [0, 1, 0, 0], [0, 0, 1, 0]],
+            "hands": {"left": [-0.18, -0.15, -0.3]},
+        })
+        observed = self.agent.handle({"op": "observe"})
+        command = {"op": "point", "frame": observed["frame"], "side": "left", "pixel": [400, 300], "depth_m": 2}
+        with self.assertRaisesRegex(ValueError, "unknown pointing argument"):
+            self.agent.handle(dict(command, press="trigger"))
+        self.mirror.request.return_value["active"] = False
+        with self.assertRaisesRegex(ValueError, "lost focus"):
+            self.agent.handle(command)
+        self.input.assert_not_called()
+
+        self.mirror.request.return_value["active"] = True
+        observed = self.agent.handle({"op": "observe"})
+        result = self.agent.handle(dict(command, frame=observed["frame"]))
+        self.assertEqual(result["pixel"], [400, 300])
+        self.input.assert_called_once_with(["left", "--aim", *map(str, result["aim"])])
+
     def test_private_runtime_must_match_running_server_and_game(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()

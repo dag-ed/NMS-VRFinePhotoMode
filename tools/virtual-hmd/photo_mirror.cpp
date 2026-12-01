@@ -5,6 +5,8 @@
 #include <wrl/client.h>
 #include <openvr.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -12,6 +14,73 @@
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
+
+bool named_device(vr::IVRSystem& system, vr::TrackedDeviceIndex_t index, const char* name) {
+    char serial[64]{};
+    system.GetStringTrackedDeviceProperty(index, vr::Prop_SerialNumber_String, serial, sizeof(serial));
+    return std::strcmp(serial, name) == 0;
+}
+
+bool valid_pose(const vr::TrackedDevicePose_t& pose) {
+    if (!pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
+    for (const auto& row : pose.mDeviceToAbsoluteTracking.m) {
+        for (float value : row) if (!std::isfinite(value)) return false;
+    }
+    return true;
+}
+
+void write_pointing(std::ostream& json, vr::IVRSystem& system) {
+    // hands.txt updates the private driver's uncalibrated coordinate system.
+    // Use the same space for positions that will be sent back to that driver.
+    std::array<vr::TrackedDevicePose_t, vr::k_unMaxTrackedDeviceCount> poses{};
+    system.GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0.f,
+                                           poses.data(), static_cast<uint32_t>(poses.size()));
+    const auto& head = poses[vr::k_unTrackedDeviceIndex_Hmd];
+    if (!valid_pose(head) || !named_device(system, vr::k_unTrackedDeviceIndex_Hmd, "NMSPhotoHmd")) {
+        json << "null";
+        return;
+    }
+    float left, right, top, bottom;
+    system.GetProjectionRaw(vr::Eye_Left, &left, &right, &top, &bottom);
+    const auto eye = system.GetEyeToHeadTransform(vr::Eye_Left);
+    if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(top) || !std::isfinite(bottom)) {
+        json << "null";
+        return;
+    }
+    float eye_to_tracking[3][4]{};
+    for (int row = 0; row < 3; ++row) {
+        const auto& h = head.mDeviceToAbsoluteTracking.m[row];
+        for (int col = 0; col < 4; ++col) {
+            const float value = h[0] * eye.m[0][col] + h[1] * eye.m[1][col] + h[2] * eye.m[2][col]
+                                + (col == 3 ? h[3] : 0.f);
+            if (!std::isfinite(value)) {
+                json << "null";
+                return;
+            }
+            eye_to_tracking[row][col] = value;
+        }
+    }
+    json << "{\"projection\":[" << left << ',' << right << ',' << top << ',' << bottom
+         << "],\"eye_to_tracking\":[";
+    for (int row = 0; row < 3; ++row) {
+        if (row) json << ',';
+        const auto& m = eye_to_tracking[row];
+        json << '[' << m[0] << ',' << m[1] << ',' << m[2] << ',' << m[3] << ']';
+    }
+    json << "],\"hands\":{";
+    bool first = true;
+    for (vr::TrackedDeviceIndex_t index = 1; index < poses.size(); ++index) {
+        if (!valid_pose(poses[index])) continue;
+        const char* hand = named_device(system, index, "NMSPhotoLeft") ? "left" :
+                           named_device(system, index, "NMSPhotoRight") ? "right" : nullptr;
+        if (!hand) continue;
+        const auto& m = poses[index].mDeviceToAbsoluteTracking.m;
+        if (!first) json << ',';
+        json << '"' << hand << "\":[" << m[0][3] << ',' << m[1][3] << ',' << m[2][3] << ']';
+        first = false;
+    }
+    json << "}}";
+}
 
 struct MirrorView {
     vr::IVRCompositor* compositor;
@@ -133,13 +202,20 @@ int wmain(int argc, wchar_t** argv) {
         }
         const bool active = compositor->GetCurrentSceneFocusProcess() == expected;
         const bool dashboard = overlay->IsDashboardVisible();
-        if (active && !dashboard && request == "\"capture\"") {
+        const bool capture = active && !dashboard && request == "\"capture\"";
+        if (capture) {
             if (const char* failure = eye.capture(*compositor, argv[2])) {
                 std::cout << "{\"error\":\"" << failure << "\"}" << std::endl;
                 continue;
             }
         }
         std::cout << std::boolalpha << "{\"active\":" << active << ",\"dashboard\":" << dashboard
-                  << ",\"width\":" << eye.width << ",\"height\":" << eye.height << '}' << std::endl;
+                  << ",\"width\":" << eye.width << ",\"height\":" << eye.height;
+        if (capture) {
+            std::cout << ",\"pointing\":";
+            write_pointing(std::cout, *system);
+        }
+        std::cout << '}' << std::endl;
     }
+    return 0;
 }

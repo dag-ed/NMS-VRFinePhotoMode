@@ -15,6 +15,7 @@ from threading import Thread
 from time import monotonic, sleep
 
 from openai_credentials import worker_environment
+from pointing import aim_at_pixel, finite, vector
 from screen_recognition import STATES, normalized, recognize
 
 
@@ -88,7 +89,9 @@ class Agent:
             return self.observe(request)
         if request.get("op") == "act":
             return self.act(request)
-        raise ValueError("select observe or act")
+        if request.get("op") == "point":
+            return self.point(request)
+        raise ValueError("select observe, act or point")
 
     def observe(self, request):
         terms = request.get("terms", [])
@@ -114,31 +117,68 @@ class Agent:
                 screen = recognize(lines, state.get("image"), self.decide)
                 finished = self.clock()
                 self.sequence += 1
-                self.last_observation = (self.sequence, frame_time, screen["state"])
-                return state | {"frame": self.sequence, "matches": matches, "matched": matched,
-                                "screen": screen, "lines": lines, "capture_ms": capture_ms,
-                                "ocr_ms": recognized["ocr_ms"], "frame_ms": round((finished - frame_time) * 1000),
-                                "wait_ms": round((finished - started) * 1000)}
+                observation = state | {"frame": self.sequence, "matches": matches, "matched": matched,
+                                       "screen": screen, "lines": lines, "capture_ms": capture_ms,
+                                       "ocr_ms": recognized["ocr_ms"], "frame_ms": round((finished - frame_time) * 1000),
+                                       "wait_ms": round((finished - started) * 1000)}
+                self.last_observation = (observation, frame_time)
+                return observation
             sleep(max(0, min(POLL_INTERVAL - (self.clock() - frame_time), deadline - self.clock())))
 
-    def act(self, request):
-        frame = request.get("frame")
-        if (self.last_observation is None or type(frame) is not int or frame != self.last_observation[0]
+    def require_observation(self, frame):
+        if (self.last_observation is None or type(frame) is not int or frame != self.last_observation[0]["frame"]
                 or self.clock() - self.last_observation[1] > DEFAULT_MAX_FRAME_AGE):
             raise ValueError("a fresh observation is required")
+        return self.last_observation[0]
+
+    def act(self, request):
+        observation = self.require_observation(request.get("frame"))
         if "expect_state" in request:
             expected = request["expect_state"]
             if not isinstance(expected, str) or expected not in STATES or expected == "unknown":
                 raise ValueError("expect_state must name a known screen")
-            if expected != self.last_observation[2]:
+            if expected != observation["screen"]["state"]:
                 raise ValueError("the observed screen does not match expect_state")
-        args = controller_args(request)
+        self.send_with_focus(controller_args(request))
+        return {"sent": True}
+
+    def point(self, request):
+        observation = self.require_observation(request.get("frame"))
+        if request.keys() - {"op", "frame", "side", "pixel", "term", "depth_m"}:
+            raise ValueError("unknown pointing argument")
+        side = request.get("side", "right")
+        if side not in ("left", "right"):
+            raise ValueError("select left or right")
+        depth = request.get("depth_m")
+        if not finite(depth) or depth <= 0:
+            raise ValueError("depth_m must be a finite positive eye-space depth in meters")
+        if ("pixel" in request) == ("term" in request):
+            raise ValueError("select exactly one of pixel or term")
+        if "term" in request:
+            term = request["term"]
+            if not isinstance(term, str) or len(term) > 100 or not normalized(term):
+                raise ValueError("term must be a short nonempty string")
+            label = normalized(term)
+            matches = [line for line in observation["lines"] if label in normalized(line["text"])]
+            if len(matches) != 1:
+                raise ValueError("expected a unique OCR line for term")
+            x, y, width, height = vector(matches[0].get("box"), 4)
+            pixel = (x + width / 2, y + height / 2)
+        else:
+            pixel = tuple(vector(request["pixel"], 2))
+        geometry = observation.get("pointing")
+        if not isinstance(geometry, dict):
+            raise ValueError("pointing geometry unavailable; check virtual tracking and the mirror worker build")
+        aim = aim_at_pixel(geometry, (observation.get("width"), observation.get("height")), pixel, depth, side)
+        self.send_with_focus([side, "--aim", *(str(angle) for angle in aim)])
+        return {"sent": True, "pixel": list(pixel), "depth_m": depth, "aim": list(aim)}
+
+    def send_with_focus(self, args):
         self.last_observation = None
         state = self.mirror.request("focus")
         if not state["active"] or state["dashboard"]:
             raise ValueError("game lost focus or the SteamVR dashboard is visible")
         self.send_input(args)
-        return {"sent": True}
 
 
 class Worker:
