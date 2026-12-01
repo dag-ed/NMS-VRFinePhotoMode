@@ -46,6 +46,56 @@ class VirtualPhotoAgentTests(unittest.TestCase):
         self.assertIsNone(self.agent.handle({"op": "observe"})["frame"])
         self.ocr.assert_not_called()
 
+    def test_known_ocr_screen_does_not_call_decisions(self):
+        decide = Mock()
+        self.agent.decide = decide
+        self.ocr.return_value["lines"][0]["text"] = "最新情報とアップデート情報"
+        self.assertEqual(self.agent.handle({"op": "observe"})["screen"],
+                         {"state": "title", "source": "ocr"})
+        decide.assert_not_called()
+
+    def test_dashboard_is_reported_without_a_screenshot_or_decisions(self):
+        decide = Mock()
+        self.agent.decide = decide
+        self.mirror.request.return_value["dashboard"] = True
+        observed = self.agent.handle({"op": "observe"})
+        self.assertIsNone(observed["frame"])
+        self.assertEqual(observed["screen"], {"state": "steamvr_dashboard", "source": "steamvr"})
+        self.ocr.assert_not_called()
+        decide.assert_not_called()
+
+    def test_unrecognized_screen_calls_decisions_once_after_local_wait(self):
+        decide = Mock(return_value={"state": "photo_editor", "source": "decisions", "confidence": 0.92})
+        self.agent.decide = decide
+        self.mirror.request.return_value["image"] = "frame.bmp"
+        moments = iter([10.0, 10.0, 10.0, 10.0, 10.0, 10.25, 10.25, 10.5])
+        self.now.side_effect = lambda: next(moments, 10.5)
+        with patch("virtual_photo_agent.sleep"):
+            observed = self.agent.handle({"op": "observe", "terms": ["未表示"], "timeout": 0.4})
+        self.assertGreater(self.mirror.request.call_count, 1)
+        self.assertFalse(observed["matched"])
+        self.assertEqual(observed["screen"]["state"], "photo_editor")
+        decide.assert_called_once_with("frame.bmp")
+
+    def test_failed_decision_still_returns_the_local_observation(self):
+        self.agent.decide = Mock(side_effect=ValueError("Decisions API returned HTTP 429"))
+        self.mirror.request.return_value["image"] = "frame.bmp"
+        observed = self.agent.handle({"op": "observe", "terms": ["オプション"]})
+        self.assertEqual(observed["screen"]["state"], "unknown")
+        self.assertIn("429", observed["screen"]["error"])
+        self.assertTrue(observed["matched"])
+        self.assertIsNotNone(observed["frame"])
+
+    def test_action_can_require_the_observed_screen(self):
+        self.ocr.return_value["lines"][0]["text"] = "最新情報とアップデート情報"
+        observed = self.agent.handle({"op": "observe"})
+        command = {"op": "act", "frame": observed["frame"], "side": "right", "press": "trigger"}
+        with self.assertRaisesRegex(ValueError, "observed screen"):
+            self.agent.handle(dict(command, expect_state="photo_editor"))
+        self.input.assert_not_called()
+        self.agent.handle(dict(command, expect_state="title"))
+        self.input.assert_called_once()
+
     def test_private_runtime_must_match_running_server_and_game(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
