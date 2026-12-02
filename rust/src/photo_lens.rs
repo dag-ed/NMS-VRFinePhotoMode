@@ -2,10 +2,11 @@
 use std::{
     ffi::c_char,
     ptr,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 
 use crate::{
+    hooks::Hook,
     memory,
     optics::{FOCUS_DISTANCES, FOCUS_WIDTHS, Focus},
     settings::PHOTO_FOV_RANGE,
@@ -16,6 +17,7 @@ use crate::game_build::edition_187408::photo_lens::*;
 static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
 static DEFAULT_GLYPHS: AtomicBool = AtomicBool::new(false);
 static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];
+static ORIGINAL_FORMAT: AtomicUsize = AtomicUsize::new(0);
 const FOV: usize = 0;
 const ROLL: usize = 1;
 const DOF: usize = 2;
@@ -25,10 +27,11 @@ const LENS_FLARE: usize = 5;
 const PREVIEW: usize = 6;
 const GLYPHS: usize = 7;
 
-// The native Depth of Field row formats 0 as Off and 2 as On.
 const DEPTH_OF_FIELD_FORMAT: i32 = 5;
+// The stock float formatter uses formats 0..=7.
+const TOGGLE_FORMAT: i32 = 8;
 const TOGGLE_OFF: f32 = 0.0;
-const TOGGLE_ON: f32 = 2.0;
+const TOGGLE_ON: f32 = 1.0;
 
 pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
 
@@ -47,7 +50,7 @@ impl OptionSpec {
             key,
             range: TOGGLE_OFF..=TOGGLE_ON,
             step: TOGGLE_ON - TOGGLE_OFF,
-            format: DEPTH_OF_FIELD_FORMAT,
+            format: TOGGLE_FORMAT,
             choices: &[TOGGLE_OFF, TOGGLE_ON],
             default: TOGGLE_OFF,
         }
@@ -181,6 +184,48 @@ fn value(index: usize) -> f32 {
     VALUES
         .get(index)
         .map_or(0.0, |value| f32::from_bits(value.load(Ordering::Relaxed)))
+}
+
+fn toggle_label(row: &[u8; 0x80]) -> Option<&'static [u8]> {
+    let format = i32::from_le_bytes(row[0x7c..].try_into().unwrap());
+    if format != TOGGLE_FORMAT
+        || !OPTIONS
+            .iter()
+            .any(|spec| spec.format == TOGGLE_FORMAT && row[8..0x28].starts_with(spec.key))
+    {
+        return None;
+    }
+    let value = f32::from_le_bytes(row[0x74..0x78].try_into().unwrap());
+    match value {
+        TOGGLE_OFF => Some(b"UI_DISABLED\0"),
+        TOGGLE_ON => Some(b"UI_ENABLED\0"),
+        _ => None,
+    }
+}
+
+type FormatFloat = unsafe extern "system" fn(*const u8, *mut u8);
+
+unsafe extern "system" fn format_float(option: *const u8, output: *mut u8) {
+    if !output.is_null()
+        && let Ok(row) = memory::read::<0x80>(option)
+        && let Some(label) = toggle_label(&row)
+    {
+        // The native formatter's caller supplies a live 512-byte output buffer.
+        // The editor translates the returned key before drawing the row.
+        unsafe { ptr::copy_nonoverlapping(label.as_ptr(), output, label.len()) };
+    } else {
+        let original: FormatFloat =
+            unsafe { std::mem::transmute(ORIGINAL_FORMAT.load(Ordering::Acquire)) };
+        unsafe { original(option, output) };
+    }
+}
+
+pub(crate) fn format_hook(base: usize) -> Hook {
+    Hook {
+        target: base + FORMAT_FLOAT,
+        detour: format_float as *const () as usize,
+        original: &ORIGINAL_FORMAT,
+    }
 }
 
 unsafe extern "system" fn set(object: usize, value: *const f32) {
@@ -498,13 +543,24 @@ mod tests {
     }
 
     #[test]
+    fn binary_labels_use_the_generic_game_keys_only_for_toggle_rows() {
+        let mut row = [0; 0x80];
+        row[8..8 + OPTIONS[LENS_FLARE].key.len()].copy_from_slice(OPTIONS[LENS_FLARE].key);
+        row[0x7c..].copy_from_slice(&8i32.to_le_bytes());
+        assert_eq!(toggle_label(&row), Some(b"UI_DISABLED\0".as_slice()));
+        row[0x74..0x78].copy_from_slice(&1.0f32.to_le_bytes());
+        assert_eq!(toggle_label(&row), Some(b"UI_ENABLED\0".as_slice()));
+        row[0x7c..].copy_from_slice(&5i32.to_le_bytes());
+        assert_eq!(toggle_label(&row), None);
+    }
+
+    #[test]
     fn binary_lens_options_use_the_native_off_and_on_choices() {
         for index in [LENS_FLARE, PREVIEW] {
             let spec = &OPTIONS[index];
-            // The desktop Lens formatter uses 0 for Off and 2 for On.
-            assert_eq!(spec.format, 5);
-            assert_eq!(spec.range, 0.0..=2.0);
-            assert_eq!(spec.step, 2.0);
+            assert_eq!(spec.format, TOGGLE_FORMAT);
+            assert_eq!(spec.range, 0.0..=1.0);
+            assert_eq!(spec.step, 1.0);
             assert_eq!(spec.default, 0.0);
             let callback = [0, index];
             let selected = || {
@@ -517,7 +573,7 @@ mod tests {
 
             VALUES[index].store(spec.default.to_bits(), Ordering::Relaxed);
             assert!(!selected());
-            unsafe { set(callback.as_ptr() as usize, &2.0) };
+            unsafe { set(callback.as_ptr() as usize, &1.0) };
             assert!(selected());
             unsafe { set(callback.as_ptr() as usize, &0.0) };
             assert!(!selected());

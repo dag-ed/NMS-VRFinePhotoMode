@@ -367,6 +367,7 @@ pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::R
     };
     unsafe {
         hooks::install(&[
+            photo_lens::format_hook(base),
             Hook {
                 target: base + UI_STATE_CHANGED,
                 detour: change_state as *const () as usize,
