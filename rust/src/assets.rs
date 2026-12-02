@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size};
+use crate::{
+    photo_preview::preview_size,
+    settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, PREVIEW_RESOURCE, Size},
+};
 
 pub(crate) const STOCK_PIPELINE: &str = "PIPELINES/PIPELINEDEFERREDVR.BIN";
 pub(crate) const PHOTO_TEMPLATE: &str = "PIPELINES/NMSVR_PHOTO_TEMPLATE.BIN";
@@ -50,7 +53,13 @@ pub fn renderer_assets(source: &Path, size: Size) -> io::Result<Vec<Asset>> {
 }
 
 pub(crate) fn sized_photo(stock: &[u8], size: Size) -> io::Result<Vec<u8>> {
-    pipeline::sized(stock, size, false)
+    pipeline::sized(stock, size, false, 1.0)
+}
+
+pub(crate) fn sized_preview(template: &[u8], photo: Size) -> io::Result<Vec<u8>> {
+    let size = preview_size(photo);
+    let scale = size.height() as f32 / photo.height() as f32;
+    pipeline::sized(template, size, false, scale)
 }
 
 pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
@@ -108,10 +117,11 @@ fn build_renderer(
                 }
                 let template = pipeline::optical_template(&stock, &desktop)?;
                 add(PHOTO_RESOURCE, sized_photo(&template, size)?);
+                add(PREVIEW_RESOURCE, sized_preview(&template, size)?);
                 add(PHOTO_TEMPLATE, template);
                 add(
                     BASE_THUMBNAIL_RESOURCE,
-                    pipeline::sized(&stock, Size::BASE_THUMBNAIL, true)?,
+                    pipeline::sized(&stock, Size::BASE_THUMBNAIL, true, 1.0)?,
                 );
                 add(path, stock);
             }

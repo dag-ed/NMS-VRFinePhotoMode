@@ -25,6 +25,7 @@ sha2 = "0.10.9"
 xmltree = { version = "0.12", features = ["attribute-order"] }
 
 [target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["std"] }
 minhook-sys = "0.1.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Security",

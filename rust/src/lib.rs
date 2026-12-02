@@ -3,6 +3,8 @@
 
 mod armour;
 mod caller;
+mod display;
+mod display_geometry;
 mod game_build;
 mod hooks;
 mod memory;
@@ -12,6 +14,8 @@ mod optics;
 mod pause;
 mod photo_capture;
 mod photo_lens;
+mod photo_menu;
+mod photo_preview;
 mod photo_ui;
 mod runtime;
 mod settings_ui;
