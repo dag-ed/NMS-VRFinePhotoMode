@@ -18,6 +18,7 @@ STATES = {
 }
 
 OCR_SCREEN_MARKERS = (
+    ("steamvr_dashboard", ("ゲームを再開", "resumegame")),
     ("mod_warning", ("modwarning", "mod使用警告")),
     ("game_mode_select", ("ゲームモードを選択",)),
     ("save_select", ("セーブデータを選択", "セープデータを選択")),

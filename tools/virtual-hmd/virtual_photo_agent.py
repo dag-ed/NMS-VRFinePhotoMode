@@ -113,14 +113,20 @@ class Agent:
             lines = recognized["lines"]
             matches = find_terms(lines, terms)
             matched = len(matches) == len(set(terms))
-            if matched or self.clock() >= deadline:
-                screen = recognize(lines, state.get("image"), self.decide)
+            image = state.get("image")
+            screen = recognize(lines, image)
+            if screen["state"] == "steamvr_dashboard" or matched or self.clock() >= deadline:
+                if screen["state"] == "unknown" and self.decide is not None:
+                    screen = recognize(lines, image, self.decide)
                 finished = self.clock()
-                self.sequence += 1
-                observation = state | {"frame": self.sequence, "matches": matches, "matched": matched,
+                observation = state | {"matches": matches, "matched": matched,
                                        "screen": screen, "lines": lines, "capture_ms": capture_ms,
                                        "ocr_ms": recognized["ocr_ms"], "frame_ms": round((finished - frame_time) * 1000),
                                        "wait_ms": round((finished - started) * 1000)}
+                if screen["state"] == "steamvr_dashboard":
+                    return observation | {"dashboard": True, "frame": None}
+                self.sequence += 1
+                observation["frame"] = self.sequence
                 self.last_observation = (observation, frame_time)
                 return observation
             sleep(max(0, min(POLL_INTERVAL - (self.clock() - frame_time), deadline - self.clock())))

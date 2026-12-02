@@ -64,6 +64,33 @@ class VirtualPhotoAgentTests(unittest.TestCase):
         self.ocr.assert_not_called()
         decide.assert_not_called()
 
+    def test_dashboard_visible_in_the_mirror_blocks_input(self):
+        previous = self.agent.handle({"op": "observe"})
+        decide = Mock()
+        self.agent.decide = decide
+        for label in ("ゲ ー ム を 再 開", "Resume Game"):
+            with self.subTest(label=label):
+                self.ocr.return_value["lines"][0]["text"] = label
+                observed = self.agent.handle({"op": "observe"})
+                self.assertIsNone(observed["frame"])
+                self.assertTrue(observed["dashboard"])
+                self.assertEqual(observed["screen"], {"state": "steamvr_dashboard", "source": "ocr"})
+                with self.assertRaisesRegex(ValueError, "fresh observation"):
+                    self.agent.handle({"op": "act", "frame": previous["frame"],
+                                       "side": "right", "press": "trigger"})
+        self.input.assert_not_called()
+        decide.assert_not_called()
+
+    def test_dashboard_classified_by_decisions_blocks_pointing(self):
+        self.agent.decide = Mock(return_value={"state": "steamvr_dashboard", "source": "decisions", "confidence": 0.95})
+        self.mirror.request.return_value["image"] = "frame.bmp"
+        observed = self.agent.handle({"op": "observe"})
+        self.assertIsNone(observed["frame"])
+        self.assertTrue(observed["dashboard"])
+        with self.assertRaisesRegex(ValueError, "fresh observation"):
+            self.agent.handle({"op": "point", "frame": observed["frame"], "pixel": [10, 20], "depth_m": 2})
+        self.input.assert_not_called()
+
     def test_unrecognized_screen_calls_decisions_once_after_local_wait(self):
         decide = Mock(return_value={"state": "photo_editor", "source": "decisions", "confidence": 0.92})
         self.agent.decide = decide

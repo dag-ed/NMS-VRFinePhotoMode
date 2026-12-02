@@ -127,7 +127,7 @@ py -3.13 ./tools/virtual-hmd/virtual_photo_agent.py `
 
 ### 画面の分類
 
-`observe` は `screen` に画面の分類と判定元を返す。ダッシュボードはSteamVRの状態で判定し、ほかの画面は既知の文字をWindows OCRで探す。標準の起動コマンドはローカル認識を使う。画像を外部送信できる検証で `--decisions` を付けると、ローカルで分類できなかった観測の最終フレームだけをDecisions APIのGPT-6 Lunaに送る。長辺1280ピクセル以内のPNGに変換する。認証には実行時の `OPENAI_API_KEY` またはWindowsの汎用資格情報 `NMSVR-OpenAI-Benchmark` を使う。PNG変換には開発用Pythonに Pillow を導入する。
+`observe` は `screen` に画面の分類と判定元を返す。ダッシュボードはSteamVRの状態とWindows OCRで判定する。ミラーに「ゲームを再開」または「Resume Game」が残っている場合や、Decisionsがダッシュボードと判定した場合も、有効な操作用フレームを発行しない。標準の起動コマンドはローカル認識を使う。画像を外部送信できる検証で `--decisions` を付けると、ローカルで分類できなかった観測の最終フレームだけをDecisions APIのGPT-6 Lunaに送る。長辺1280ピクセル以内のPNGに変換する。認証には実行時の `OPENAI_API_KEY` またはWindowsの汎用資格情報 `NMSVR-OpenAI-Benchmark` を使う。PNG変換には開発用Pythonに Pillow を導入する。
 
 Decisionsの応答にはモデルの信頼度が付く。信頼度が0.5未満の場合は `unknown` と参考の `candidate_state` を返す。0.5は試作の値で、実機画像の検証を通じて見直す。通信や認証に失敗した場合も `unknown` を返し、画像とOCR結果を使って確認を続けられる。`--image` も同じ分類を返す。`act` に `expect_state` を指定すると、直前の観測が指定した状態の場合に限り入力を送る。
 
