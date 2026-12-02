@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
-    os::windows::fs::OpenOptionsExt,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -28,7 +28,10 @@ const ASI_PLUGIN: &str = "scripts/NMSVR_FinePhotoMode.asi";
 const RECEIPT: &str = "installed.json";
 const JOURNAL: &str = "setup-pending";
 const ASI_JOURNAL: &str = "asi-setup-pending";
+const SUSPENDED_JOURNAL: &str = "inactive-setup-pending";
+const ASI_SUSPENDED_JOURNAL: &str = "asi-inactive-setup-pending";
 const RESIZE_JOURNAL: &str = "resize-pending";
+const SUSPENDED_RENDERER: &str = "inactive-renderer";
 pub(crate) const CONFIG: &str = "vr_photo/photo_settings.json";
 pub(crate) const DIMENSIONS: &str = "dll-photo-size.txt";
 const READY: &str = "ready";
@@ -62,10 +65,12 @@ impl LoadMethod {
         })
     }
 
-    fn journal(self) -> &'static str {
-        match self {
-            Self::Proxy => JOURNAL,
-            Self::Asi => ASI_JOURNAL,
+    fn journal(self, suspended: bool) -> &'static str {
+        match (self, suspended) {
+            (Self::Proxy, false) => JOURNAL,
+            (Self::Proxy, true) => SUSPENDED_JOURNAL,
+            (Self::Asi, false) => ASI_JOURNAL,
+            (Self::Asi, true) => ASI_SUSPENDED_JOURNAL,
         }
     }
 
@@ -156,29 +161,126 @@ pub(crate) fn preparation_pending(package: &Path) -> io::Result<bool> {
 }
 
 fn setup_pending(package: &Path) -> io::Result<bool> {
-    Ok(package.join(JOURNAL).try_exists()? || package.join(ASI_JOURNAL).try_exists()?)
+    for name in [
+        JOURNAL,
+        ASI_JOURNAL,
+        SUSPENDED_JOURNAL,
+        ASI_SUSPENDED_JOURNAL,
+    ] {
+        if package.join(name).try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-/// Runs before the game discovers its loose MOD files. Use filesystem and CPU work only.
-pub(crate) fn prepare_resolution(executable: &Path, load_method: LoadMethod) -> io::Result<()> {
-    let binaries = executable
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing Binaries directory"))?;
+/// Called before the game discovers loose MOD files. This never starts a
+/// process or waits for the asynchronous compatibility analysis.
+pub(crate) fn prepare_launch(
+    executable: &Path,
+    load_method: LoadMethod,
+    vr: bool,
+) -> io::Result<game_build::Decision> {
+    let (binaries, game) = game_directories(executable)?;
     let package = binaries.join(PACKAGE);
-    let config = package.join(CONFIG);
-    if !config.try_exists()? {
-        return Ok(());
-    }
-    let _exclusive = setup_lock(&package)?;
+    let renderer = game.join("GAMEDATA/MODS").join(PACKAGE);
+    let _lock = setup_lock(&package)?;
+    let decision = game_build::check_launch(executable, &package)?;
+    let ready = decision == game_build::Decision::Ready;
     if setup_pending(&package)? {
         return Err(io::Error::other(
             "Finish the interrupted photo setup with the game closed",
         ));
     }
+    recover_resize(&package, &renderer)?;
+    let receipt = Receipt::for_load_method(&package, load_method)?;
+    let suspended = package.join(SUSPENDED_RENDERER);
+    let from = if ready { &suspended } else { &renderer };
+    let to = if ready { &renderer } else { &suspended };
+    if from.try_exists()? {
+        if to.try_exists()?
+            || !receipt.owns_module(&load_method.module_path(binaries), load_method)
+            || renderer_inventory(from)? != receipt.renderer
+        {
+            return Err(io::Error::other(
+                "Cannot switch photo assets: installation files differ from the receipt",
+            ));
+        }
+        fs::rename(from, to)?;
+    }
+    if ready
+        && vr
+        && let Err(error) = prepare_resolution(executable, &package, &renderer, receipt)
+    {
+        let _ = crate::RESIZE_ERROR.set(error);
+    }
+    Ok(decision)
+}
+
+fn game_directories(executable: &Path) -> io::Result<(&Path, &Path)> {
+    let binaries = executable
+        .parent()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Binaries"))
+        })
+        .ok_or_else(|| io::Error::other("Missing Binaries directory"))?;
     let game = binaries
         .parent()
         .ok_or_else(|| io::Error::other("Missing game directory"))?;
-    let renderer = game.join("GAMEDATA/MODS").join(PACKAGE);
+    Ok((binaries, game))
+}
+
+/// The external setup process validates the specific installation in which
+/// it resides. Its only write while the game is open is the compatibility report.
+pub fn analyze_installed_build(package: &Path) -> io::Result<()> {
+    let package = package.canonicalize()?;
+    let binaries = package
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing Binaries directory"))?;
+    let executable = binaries.join("NMS.exe");
+    let _ = game_directories(&executable)?;
+    if package
+        .file_name()
+        .is_none_or(|name| !name.eq_ignore_ascii_case(PACKAGE))
+    {
+        return Err(io::Error::other(
+            "Open SetupPhoto from the installed photo package",
+        ));
+    }
+    let load_method = LoadMethod::BUILD;
+    let receipt = Receipt::for_load_method(&package, load_method)?;
+    if !receipt.owns_module(&load_method.module_path(binaries), load_method) {
+        return Err(io::Error::other(
+            "The installed photo module differs from the receipt",
+        ));
+    }
+    game_build::analyze(&executable, &package, &mut fs::File::open(&executable)?)
+}
+
+fn recover_resize(package: &Path, renderer: &Path) -> io::Result<()> {
+    Transaction {
+        journal: &package.join(RESIZE_JOURNAL),
+        targets: &[
+            &renderer.join(PHOTO_RESOURCE),
+            &package.join(DIMENSIONS),
+            &package.join(RECEIPT),
+            &renderer.join(PREVIEW_RESOURCE),
+        ],
+    }
+    .recover()
+}
+
+fn prepare_resolution(
+    executable: &Path,
+    package: &Path,
+    renderer: &Path,
+    mut receipt: Receipt,
+) -> io::Result<()> {
+    let config = package.join(CONFIG);
+    if !config.try_exists()? {
+        return Ok(());
+    }
     let photo_resource = renderer.join(PHOTO_RESOURCE);
     let preview_resource = renderer.join(PREVIEW_RESOURCE);
     let dimensions = package.join(DIMENSIONS);
@@ -193,17 +295,16 @@ pub(crate) fn prepare_resolution(executable: &Path, load_method: LoadMethod) -> 
             &preview_resource,
         ],
     };
-    transaction.recover()?;
-
     let previous = Size::parse(&fs::read_to_string(&dimensions)?)?;
     let desired = Settings::load(&config, executable, None)?.size;
-    let mut receipt = Receipt::for_load_method(&package, load_method)?;
     if previous == desired {
         return Ok(());
     }
-    game_build::verify(executable)?;
-    if !receipt.owns_module(&load_method.module_path(binaries), load_method)
-        || renderer_inventory(&renderer)? != receipt.renderer
+    let (binaries, _) = game_directories(executable)?;
+    if !receipt.owns_module(
+        &receipt.load_method.module_path(binaries),
+        receipt.load_method,
+    ) || renderer_inventory(renderer)? != receipt.renderer
     {
         return Err(io::Error::other(
             "Photo setup files do not match their installation receipt",
@@ -285,40 +386,54 @@ pub fn install(folder: &Path) -> io::Result<()> {
     let data = game.join("GAMEDATA");
     let mods = data.join("MODS");
     let module = load_method.module_path(binaries);
-    let renderer = mods.join(PACKAGE);
+    let active = mods.join(PACKAGE);
+    let suspended = package.join(SUSPENDED_RENDERER);
     let receipt_path = package.join(RECEIPT);
     let assets = package.join("vr_photo/assets");
     let dimensions = package.join(DIMENSIONS);
-    let targets = [&renderer, &assets, &dimensions, &module, &receipt_path];
     let _exclusive = setup_lock(&package)?;
     let mut game_image = exclusive_game_image(&executable)
         .map_err(|error| io::Error::other(format!("Cannot reserve NMS.exe for setup: {error}")))?;
     if game_running()? {
         return Err(io::Error::other("Close No Man's Sky before running setup"));
     }
-    // The same read-only handle verifies the build and excludes new launches
-    // during recovery and publication, including a first install without a proxy.
-    game_build::verify_contents(&mut game_image)?;
-    if package.join(load_method.other().journal()).try_exists()? {
+    for inactive in [false, true] {
+        if package
+            .join(load_method.other().journal(inactive))
+            .try_exists()?
+        {
+            return Err(io::Error::other(
+                "Finish the interrupted setup with the same ZIP before switching versions",
+            ));
+        }
+    }
+    if active.try_exists()? && suspended.try_exists()? {
         return Err(io::Error::other(
-            "Finish the interrupted setup with the same ZIP before switching versions",
+            "Both active and suspended photo assets are present",
         ));
     }
-    let journal = package.join(load_method.journal());
+    let active_pending = package.join(load_method.journal(false)).try_exists()?;
+    let suspended_pending = package.join(load_method.journal(true)).try_exists()?;
+    if active_pending && suspended_pending {
+        return Err(io::Error::other("Two photo setup transactions are pending"));
+    }
+    let inactive = suspended_pending || (!active_pending && suspended.try_exists()?);
+    let renderer = if inactive { &suspended } else { &active };
+    let targets = [renderer, &assets, &dimensions, &module, &receipt_path];
+    let journal = package.join(load_method.journal(inactive));
     let transaction = Transaction {
         journal: &journal,
         targets: &targets,
     };
-    let resize = Transaction {
-        journal: &package.join(RESIZE_JOURNAL),
-        targets: &[
-            &renderer.join(PHOTO_RESOURCE),
-            &dimensions,
-            &receipt_path,
-            &renderer.join(PREVIEW_RESOURCE),
-        ],
-    };
-    let dll = recover_and_read_module(&package, &transaction, &resize, load_method)?;
+    // Reuse the locked image handle for compatibility verification, including the
+    // first installation. No game image is changed by the analysis.
+    game_build::analyze(&executable, &package, &mut game_image)?;
+    let dll = recover_and_read_module(
+        &package,
+        &transaction,
+        || recover_resize(&package, &active),
+        load_method,
+    )?;
 
     let receipt = match fs::read(&receipt_path) {
         Ok(bytes) => Some(serde_json::from_slice::<Receipt>(&bytes).map_err(io::Error::other)?),
@@ -335,7 +450,7 @@ pub fn install(folder: &Path) -> io::Result<()> {
     checked_install_target(binaries, load_method, receipt.as_ref())?;
     if renderer.exists()
         && receipt.as_ref().is_none_or(|receipt| {
-            renderer_inventory(&renderer).ok().as_ref() != Some(&receipt.renderer)
+            renderer_inventory(renderer).ok().as_ref() != Some(&receipt.renderer)
         })
     {
         return Err(io::Error::other(
@@ -389,11 +504,11 @@ pub fn install(folder: &Path) -> io::Result<()> {
 fn recover_and_read_module(
     package: &Path,
     setup: &Transaction<'_>,
-    resize: &Transaction<'_>,
+    recover_resize: impl FnOnce() -> io::Result<()>,
     load_method: LoadMethod,
 ) -> io::Result<Vec<u8>> {
     setup.recover()?;
-    resize.recover()?;
+    recover_resize()?;
     read_packaged_module(package, load_method)
 }
 
@@ -467,7 +582,11 @@ fn renderer_inventory(root: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
     fn visit(root: &Path, folder: &Path, result: &mut BTreeMap<PathBuf, String>) -> io::Result<()> {
         for entry in folder.read_dir()? {
             let entry = entry?;
-            let kind = entry.file_type()?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("Unexpected reparse point in renderer"));
+            }
+            let kind = metadata.file_type();
             if kind.is_dir() {
                 visit(root, &entry.path(), result)?;
             } else if kind.is_file() {
@@ -484,7 +603,7 @@ fn renderer_inventory(root: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
         }
         Ok(())
     }
-    if fs::symlink_metadata(root)?.file_type().is_symlink() {
+    if fs::symlink_metadata(root)?.file_attributes() & 0x400 != 0 {
         return Err(io::Error::other("The renderer is a link"));
     }
     let mut result = BTreeMap::new();
@@ -731,7 +850,8 @@ mod tests {
             journal: &package.join(RESIZE_JOURNAL),
             targets: &[],
         };
-        let no_pending = recover_and_read_module(&package, &setup, &resize, LoadMethod::Proxy);
+        let no_pending =
+            recover_and_read_module(&package, &setup, || resize.recover(), LoadMethod::Proxy);
         assert_eq!(no_pending.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&proxy)?, b"existing proxy");
         assert_eq!(fs::read(&receipt)?, b"existing receipt");
@@ -742,7 +862,8 @@ mod tests {
         fs::write(setup.staged(1), b"replacement receipt")?;
         setup.mark(READY)?;
         fs::rename(&proxy, setup.backup(0))?;
-        let result = recover_and_read_module(&package, &setup, &resize, LoadMethod::Proxy);
+        let result =
+            recover_and_read_module(&package, &setup, || resize.recover(), LoadMethod::Proxy);
         let proxy = fs::read(&proxy);
         let receipt = fs::read(&receipt);
         let removed_journal = !journal.exists();
@@ -776,6 +897,135 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "requires copied game executables and stock banks"]
+    fn launch_suspends_then_restores_assets_after_offline_analysis() -> io::Result<()> {
+        use game_build::Decision;
+        use std::io::Seek;
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                if self.0.canonicalize().is_ok_and(|path| path == self.0) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+        }
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("nmsvr-compatible-build-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let _cleanup = Fixture(root.clone());
+        let binaries = root.join("Binaries");
+        let game = binaries.join("NMS.exe");
+        let package = binaries.join(PACKAGE);
+        let active = root.join("GAMEDATA/MODS").join(PACKAGE);
+        let inactive = package.join(SUSPENDED_RENDERER);
+        let banks = root.join("GAMEDATA/PCBANKS");
+        let stock_banks = PathBuf::from(std::env::var_os("NMSVR_TEST_STOCK_BANKS").unwrap());
+        let changed_file = PathBuf::from(std::env::var_os("NMSVR_TEST_COMPATIBLE_EXE").unwrap());
+        let baseline = PathBuf::from(std::env::var_os("NMSVR_TEST_EXE").unwrap());
+        fs::create_dir_all(&banks)?;
+        for name in ["pipelines", "Shaders", "TexUI", "fonts"] {
+            let name = format!("NMSARC.{name}.pak");
+            let source = stock_banks.join(&name);
+            let target = banks.join(name);
+            if fs::hard_link(&source, &target).is_err() {
+                fs::copy(source, target)?;
+            }
+        }
+        fs::create_dir_all(&active)?;
+        let other = root.join("GAMEDATA/MODS/Independent");
+        fs::create_dir(&other)?;
+        fs::write(other.join("other.bin"), b"another MOD")?;
+        fs::write(active.join("renderer.bin"), b"verified installation")?;
+        fs::create_dir_all(package.join("vr_photo"))?;
+        fs::write(package.join(CONFIG), b"saved settings")?;
+        let load_method = LoadMethod::BUILD;
+        let module = load_method.module_path(&binaries);
+        fs::create_dir_all(module.parent().unwrap())?;
+        fs::write(&module, b"verified module")?;
+        if load_method == LoadMethod::Asi {
+            fs::write(binaries.join(PROXY), b"independent ASI loader")?;
+        }
+        write_receipt(
+            &package.join(RECEIPT),
+            &Receipt {
+                load_method,
+                proxy: hash_file(&module)?,
+                renderer: renderer_inventory(&active)?,
+            },
+        )?;
+
+        fs::copy(changed_file, &game)?;
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert!(!active.exists());
+        assert!(inactive.join("renderer.bin").is_file());
+        analyze_installed_build(&package)?;
+        assert!(!active.exists());
+        assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
+        assert!(active.join("renderer.bin").is_file());
+        assert!(!inactive.exists());
+
+        let pipeline_bank = banks.join("NMSARC.pipelines.pak");
+        let bank_backup = banks.join("pipeline-reference.pak");
+        fs::rename(&pipeline_bank, &bank_backup)?;
+        fs::write(&pipeline_bank, [0u8; 48])?;
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert!(analyze_installed_build(&package).is_err());
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Rejected
+        );
+        fs::remove_file(&pipeline_bank)?;
+        fs::rename(&bank_backup, &pipeline_bank)?;
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert!(!active.exists());
+        analyze_installed_build(&package)?;
+        assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
+
+        {
+            let mut file = OpenOptions::new().write(true).open(&game)?;
+            file.seek(io::SeekFrom::Start(0x600))?;
+            file.write_all(&[0xf1, 0xf1, 0xf1, 0xf1])?;
+        }
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert_eq!(
+            analyze_installed_build(&package).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Rejected
+        );
+        assert!(!active.exists());
+
+        fs::copy(baseline, &game)?;
+        assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
+        assert_eq!(
+            fs::read(active.join("renderer.bin"))?,
+            b"verified installation"
+        );
+        assert_eq!(fs::read(other.join("other.bin"))?, b"another MOD");
+        assert_eq!(fs::read(package.join(CONFIG))?, b"saved settings");
+        assert_eq!(fs::read(module)?, b"verified module");
+        if load_method == LoadMethod::Asi {
+            assert_eq!(fs::read(binaries.join(PROXY))?, b"independent ASI loader");
+        }
+        Ok(())
+    }
     #[test]
     #[ignore = "requires the supported game and an installed staging directory"]
     fn launch_resizes_photo_and_preview_pipelines_and_caches_the_result() -> io::Result<()> {
@@ -834,9 +1084,12 @@ mod tests {
             r#"{"resolution_mode":"custom","width":1600,"height":1200,"vertical_fov":60}"#,
         )?;
 
-        assert!(prepare_resolution(&executable, load_method.other()).is_err());
+        assert!(prepare_launch(&executable, load_method.other(), true).is_err());
         assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, original);
-        prepare_resolution(&executable, load_method)?;
+        assert_eq!(
+            prepare_launch(&executable, load_method, true)?,
+            game_build::Decision::Ready
+        );
         assert_eq!(Size::parse(&fs::read_to_string(&dimensions)?)?, desired);
         assert_eq!(fs::read(&photo)?, sized_photo(&template, desired)?);
         assert_eq!(fs::read(&preview)?, sized_preview(&template, desired)?);
@@ -856,7 +1109,10 @@ mod tests {
 
         let modified = fs::metadata(&photo)?.modified()?;
         let preview_modified = fs::metadata(&preview)?.modified()?;
-        prepare_resolution(&executable, load_method)?;
+        assert_eq!(
+            prepare_launch(&executable, load_method, true)?,
+            game_build::Decision::Ready
+        );
         assert_eq!(fs::metadata(&photo)?.modified()?, modified);
         assert_eq!(fs::metadata(&preview)?.modified()?, preview_modified);
         assert!(!preparation_pending(&package)?);
@@ -870,7 +1126,10 @@ mod tests {
             binaries.join("SETTINGS/TKGRAPHICSSETTINGS.MXML"),
             br#"<Data><Property name="ResolutionWidth" value="1600"/><Property name="ResolutionHeight" value="900"/></Data>"#,
         )?;
-        prepare_resolution(&executable, load_method)?;
+        assert_eq!(
+            prepare_launch(&executable, load_method, true)?,
+            game_build::Decision::Ready
+        );
         assert_eq!(
             Size::parse(&fs::read_to_string(dimensions)?)?,
             Size::new(1600, 900)?

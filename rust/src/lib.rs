@@ -36,6 +36,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
+use game_build::Decision;
 use installer::LoadMethod;
 use windows_sys::Win32::Foundation::CloseHandle;
 #[cfg(not(feature = "asi"))]
@@ -48,6 +49,7 @@ use windows_sys::Win32::System::Threading::CreateThread;
 use windows_sys::core::BOOL;
 
 static RESIZE_ERROR: OnceLock<io::Error> = OnceLock::new();
+static LAUNCH: OnceLock<io::Result<Decision>> = OnceLock::new();
 
 fn vr_requested(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> bool {
     let mut args = args.into_iter().peekable();
@@ -79,17 +81,61 @@ unsafe extern "system" fn initialize(_: *mut c_void) -> u32 {
     let Ok(executable) = std::env::current_exe() else {
         return 0;
     };
-    if !is_game(&executable) || !vr_requested(std::env::args_os().skip(1)) {
+    if !is_game(&executable) {
         return 0;
     }
     if let Some(error) = RESIZE_ERROR.get() {
         debug_error("photo resolution update unavailable", error);
     }
-    match game_build::VerifiedGame::current() {
-        Ok(game) => runtime::install(&game, &executable),
-        Err(error) => debug_error("VR photo mod unavailable", &error),
+    match LAUNCH.get() {
+        Some(Ok(Decision::Ready)) if vr_requested(std::env::args_os().skip(1)) => {
+            // The early startup check selected the supported native layout.
+            match unsafe { game_build::VerifiedGame::mapped() } {
+                Ok(game) => runtime::install(&game, &executable),
+                Err(error) => debug_error("VR photo mod unavailable", &error),
+            }
+        }
+        Some(Ok(Decision::Analyze)) => {
+            if let Err(error) = start_build_analysis(&executable) {
+                debug_error("VR photo compatibility check could not start", &error);
+            }
+        }
+        Some(Ok(Decision::Rejected)) => debug_error(
+            "VR photo mod unavailable",
+            &io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Install a compatible VR Photo Mode release",
+            ),
+        ),
+        Some(Err(error)) => debug_error("VR photo initialization failed", error),
+        _ => {}
     }
     0
+}
+
+fn prepare_early(executable: &Path) {
+    LAUNCH.get_or_init(|| {
+        installer::prepare_launch(
+            executable,
+            LoadMethod::BUILD,
+            vr_requested(std::env::args_os().skip(1)),
+        )
+    });
+}
+
+fn start_build_analysis(executable: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let binaries = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing Binaries directory"))?;
+    let tool = binaries.join(installer::PACKAGE).join("SetupPhoto.exe");
+    std::process::Command::new(tool)
+        .arg("--check-build-background")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(())
 }
 
 fn start_worker() {
@@ -109,10 +155,8 @@ unsafe extern "system" fn DllMain(_: HINSTANCE, reason: u32, reserved: *mut c_vo
         if !reserved.is_null()
             && let Ok(executable) = std::env::current_exe()
             && is_game(&executable)
-            && vr_requested(std::env::args_os().skip(1))
-            && let Err(error) = installer::prepare_resolution(&executable, LoadMethod::BUILD)
         {
-            let _ = RESIZE_ERROR.set(error);
+            prepare_early(&executable);
         }
         // Windows waits until DLL entry points return before starting the worker.
         // The proxy is an import of NMS.exe and stays mapped until process exit.
@@ -132,7 +176,7 @@ pub extern "C" fn InitializeASI() {
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
-    if !is_game(&executable) || !vr_requested(std::env::args_os().skip(1)) {
+    if !is_game(&executable) {
         return;
     }
     static STARTED: AtomicBool = AtomicBool::new(false);
@@ -154,9 +198,7 @@ pub extern "C" fn InitializeASI() {
         return;
     }
     // Ultimate ASI Loader invokes this synchronously during game startup.
-    if let Err(error) = installer::prepare_resolution(&executable, LoadMethod::BUILD) {
-        let _ = RESIZE_ERROR.set(error);
-    }
+    prepare_early(&executable);
     start_worker();
 }
 
