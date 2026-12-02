@@ -44,7 +44,9 @@ class PointingGeometryTests(TestCase):
         geometry = GEOMETRY | {"projection": [-0.8, 1.2, -0.5, 1.0],
                                "eye_to_tracking": [[0, 0, 1, 0.1], [0, 1, 0, 0.2], [-1, 0, 0, 0.3]]}
         result = aim_at_pixel(geometry, (800, 600), (200, 120), 1.5, "right")
-        self.verify_ray("right", (-1.4, 0.5, 0.75), result)
+        # At 20% of the image height, the ray is 20% of the way from
+        # OpenVR's +Y edge (+1.0) to its -Y edge (-0.5).
+        self.verify_ray("right", (-1.4, 1.25, 0.75), result)
 
     def test_rejects_outside_pixels_and_unavailable_hand(self):
         with self.assertRaisesRegex(ValueError, "outside"):

@@ -108,7 +108,7 @@ py -3.13 ./tools/virtual-hmd/virtual_photo_agent.py `
 
 ### 画面位置を指す
 
-`point` は直前の観測のピクセル、またはOCRで一意に見つかった行の中央を指す。`depth_m` には左目から対象までの前方方向の奥行きをメートルで指定する。同じピクセルでも奥行きによって方向が変わるため、省略できない。観測時の左目の投影と姿勢を使って空間上の点を求め、仮想Touchの手元と先端の位置を使って向きを計算する。`point` のあとに観測し直し、ハイライトを確認してから `act` で押す。
+`point` は直前の観測のピクセル、またはOCRで一意に見つかった行の中央を指す。`depth_m` には左目から対象までの前方方向の奥行きをメートルで指定する。同じピクセルでも奥行きによって方向が変わるため、省略できない。観測時の左目の投影と姿勢を使って空間上の点を求め、仮想Touchの手元と先端の位置を使って向きを計算する。ミラー画像の上端をOpenVRの `bottom`（+Y）、下端を `top`（−Y）の接線に対応させ、上下で視野の広さが異なるHMDにも対応する。`point` のあとに観測し直し、ハイライトを確認してから `act` で押す。 [OpenVRの投影規約](https://github.com/ValveSoftware/openvr/blob/master/docs/Driver_API_Documentation.md#ivrdisplaycomponent)
 
 ```jsonl
 {"op":"observe","terms":["オプション"],"timeout":5}

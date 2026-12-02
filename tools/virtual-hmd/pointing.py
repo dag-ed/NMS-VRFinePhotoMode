@@ -42,8 +42,9 @@ def aim_at_pixel(geometry, image_size, pixel, depth, hand):
     matrix = geometry.get("eye_to_tracking")
     if not isinstance(matrix, list) or len(matrix) != 3:
         raise ValueError("left-eye pose unavailable in this frame")
+    # OpenVR names the upper (+Y) tangent bottom. Image rows grow downward.
     local_point = ((left + (right - left) * (x / width)) * depth,
-                   -(top + (bottom - top) * (y / height)) * depth, -depth, 1.0)
+                   (bottom + (top - bottom) * (y / height)) * depth, -depth, 1.0)
     target = [sum(a * b for a, b in zip(vector(row, 4), local_point, strict=True)) for row in matrix]
     dx, dy, dz = (target[0] - hand_x, target[1] - hand_y, target[2] - hand_z)
     distance = hypot(dx, dy, dz)
