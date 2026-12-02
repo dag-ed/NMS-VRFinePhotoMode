@@ -3,9 +3,9 @@ use crate::{
     game_build::edition_187408::{
         capture::{PHOTO_CAMERA_NODE, TRANSFORM},
         photo_ui::{
-            HUD_PANEL_SIZE, HUD_PROJECTOR_NODE, HUD_ROOT_NODE, LOCAL_POSES, NODE_FLAGS,
-            NODE_GENERATIONS, NODE_GRAPH, NODE_LINK_SIZE, NODE_LINKS, NODE_SLOTS, PARENT_LINK,
-            QUICK_MENU_PANEL, SET_LOCAL_POSE, SET_NODE_VISIBLE, VR_HUD,
+            HUD_PANEL_SIZE, HUD_PROJECTOR_NODE, HUD_ROOT_NODE, LEFT_WRIST_PROJECTOR_ROOT,
+            LOCAL_POSES, NODE_FLAGS, NODE_GENERATIONS, NODE_GRAPH, NODE_LINK_SIZE, NODE_LINKS,
+            NODE_SLOTS, PARENT_LINK, QUICK_MENU_PANEL, SET_LOCAL_POSE, SET_NODE_VISIBLE, VR_HUD,
         },
     },
     memory,
@@ -54,46 +54,58 @@ struct Panel {
     written: Option<Pose>,
 }
 
+// The launcher texture and the left-hand projection frame are separate trees.
+const WRIST_NODES: [usize; 2] = [
+    QUICK_MENU_PANEL * HUD_PANEL_SIZE + HUD_PROJECTOR_NODE,
+    LEFT_WRIST_PROJECTOR_ROOT,
+];
+
+type WristVisibility = [Option<(u32, bool)>; WRIST_NODES.len()];
+
 #[derive(Default)]
 pub(crate) struct WristMenu {
-    hidden: Option<u32>,
+    hidden: [Option<u32>; WRIST_NODES.len()],
 }
 
 impl WristMenu {
-    fn hide_candidate(&mut self, current: Option<(u32, bool)>) -> Option<u32> {
-        let (node, visible) = current?;
-        if self.hidden != Some(node) {
-            self.hidden = None;
-        }
-        if !visible {
-            return None;
-        }
-        self.hidden = Some(node);
-        Some(node)
+    fn hide_candidates(&mut self, current: WristVisibility) -> [Option<u32>; WRIST_NODES.len()] {
+        std::array::from_fn(|index| {
+            let (node, visible) = current[index]?;
+            let hidden = &mut self.hidden[index];
+            if *hidden != Some(node) {
+                *hidden = None;
+            }
+            if visible {
+                *hidden = Some(node);
+                return Some(node);
+            }
+            None
+        })
     }
 
-    fn restore_candidate(&mut self, current: Option<(u32, bool)>) -> Option<u32> {
-        self.hidden
-            .take()
-            .filter(|node| current == Some((*node, false)))
+    fn restore_candidates(&mut self, current: WristVisibility) -> [Option<u32>; WRIST_NODES.len()] {
+        let hidden = std::mem::take(&mut self.hidden);
+        std::array::from_fn(|index| {
+            hidden[index].filter(|node| current[index] == Some((*node, false)))
+        })
     }
 
     pub(crate) fn hide(&mut self, base: usize, scene: usize) {
-        if let Some(node) = self.hide_candidate(wrist_projector(base, scene)) {
+        let nodes = WRIST_NODES.map(|offset| node_visibility(base, scene + VR_HUD + offset));
+        for node in self.hide_candidates(nodes).into_iter().flatten() {
             set_node_visible(base, node, false);
         }
     }
 
     pub(crate) fn restore(&mut self, base: usize, scene: usize) {
-        if let Some(node) = self.restore_candidate(wrist_projector(base, scene)) {
+        let nodes = WRIST_NODES.map(|offset| node_visibility(base, scene + VR_HUD + offset));
+        for node in self.restore_candidates(nodes).into_iter().flatten() {
             set_node_visible(base, node, true);
         }
     }
 }
 
-fn wrist_projector(base: usize, scene: usize) -> Option<(u32, bool)> {
-    // The quick-menu page and its in-world projector have distinct nodes.
-    let address = scene + VR_HUD + QUICK_MENU_PANEL * HUD_PANEL_SIZE + HUD_PROJECTOR_NODE;
+fn node_visibility(base: usize, address: usize) -> Option<(u32, bool)> {
     let node = node_at(address)?;
     let (graph, slot) = node_slot(base, node)?;
     let flags = pointer(graph + NODE_FLAGS)?;
@@ -224,18 +236,50 @@ mod wrist_tests {
     use super::*;
 
     #[test]
-    fn hides_and_restores_only_the_same_live_wrist_projector() {
+    fn tracks_the_launcher_texture_and_outline_independently() {
         let mut wrist = WristMenu::default();
-        assert_eq!(wrist.hide_candidate(Some((7, true))), Some(7));
-        assert_eq!(wrist.hide_candidate(Some((7, false))), None);
-        assert_eq!(wrist.restore_candidate(Some((7, false))), Some(7));
-        // A naturally hidden projector must remain hidden.
-        assert_eq!(wrist.hide_candidate(Some((7, false))), None);
-        assert_eq!(wrist.restore_candidate(Some((7, false))), None);
-        assert_eq!(wrist.hide_candidate(Some((8, true))), Some(8));
-        assert_eq!(wrist.restore_candidate(Some((9, false))), None);
-        assert_eq!(wrist.hide_candidate(Some((10, true))), Some(10));
-        assert_eq!(wrist.restore_candidate(None), None);
+        assert_eq!(
+            wrist.hide_candidates([Some((7, true)), Some((19, true))]),
+            [Some(7), Some(19)]
+        );
+        assert_eq!(
+            wrist.hide_candidates([Some((7, false)), Some((19, false))]),
+            [None, None]
+        );
+        assert_eq!(
+            wrist.restore_candidates([Some((8, false)), Some((19, false))]),
+            [None, Some(19)]
+        );
+        assert_eq!(
+            wrist.hide_candidates([Some((7, false)), Some((20, true))]),
+            [None, Some(20)]
+        );
+        assert_eq!(
+            wrist.restore_candidates([Some((7, false)), Some((20, true))]),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn restores_only_a_live_node_hidden_by_the_mod() {
+        let mut wrist = WristMenu::default();
+        assert_eq!(
+            wrist.hide_candidates([Some((7, false)), Some((8, true))]),
+            [None, Some(8)]
+        );
+        assert_eq!(
+            wrist.hide_candidates([Some((7, false)), Some((8, false))]),
+            [None, None]
+        );
+        assert_eq!(
+            wrist.restore_candidates([Some((7, false)), Some((8, false))]),
+            [None, Some(8)]
+        );
+        assert_eq!(
+            wrist.hide_candidates([Some((9, true)), Some((10, true))]),
+            [Some(9), Some(10)]
+        );
+        assert_eq!(wrist.restore_candidates([None, None]), [None, None]);
     }
 }
 
