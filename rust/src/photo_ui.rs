@@ -257,7 +257,14 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     if ACTIVE_SCENE.load(Ordering::Acquire) == 0 {
         let _ = session.settings.reload_photo_defaults(&game.config);
         // The original transition has initialized the native editor.
-        unsafe { photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov) };
+        unsafe {
+            photo_lens::start_session(
+                game.base,
+                ui as usize,
+                session.settings.vertical_fov,
+                session.settings.options.include_glyphs,
+            )
+        };
         ACTIVE_SCENE.store(scene, Ordering::Release);
     }
     session.update_eyes();
