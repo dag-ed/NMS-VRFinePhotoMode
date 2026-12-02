@@ -17,8 +17,8 @@ use crate::{
     settings::Settings,
 };
 
-pub(crate) use crate::game_build::edition_186923::photo_ui::PHOTO_UI;
-use crate::game_build::edition_186923::photo_ui::*;
+pub(crate) use crate::game_build::edition_187408::photo_ui::PHOTO_UI;
+use crate::game_build::edition_187408::photo_ui::*;
 
 static GAME: OnceLock<Game> = OnceLock::new();
 static ORIGINAL_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -423,6 +423,7 @@ mod tests {
         let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/photo_settings.json");
         let settings = Settings::load(&config, &executable, None).unwrap();
         unsafe { install(image as usize, config.clone(), settings) }.unwrap();
+        unsafe { crate::display::install(image as usize) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_RESET.load(Ordering::Acquire), 0);

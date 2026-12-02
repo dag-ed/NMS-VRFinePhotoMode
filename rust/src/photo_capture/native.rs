@@ -27,7 +27,7 @@ use crate::{
     settings::{BASE_THUMBNAIL_RESOURCE, PHOTO_RESOURCE, Size},
 };
 
-use crate::game_build::edition_186923::capture::*;
+use crate::game_build::edition_187408::capture::*;
 mod preview;
 use preview::Preview;
 pub(crate) use preview::preview_tick;
@@ -536,7 +536,7 @@ impl Capture {
         }
         let game = photo_ui::game()?;
         let scene = game.scene()?;
-        if view.context != scene + 0x930df0 {
+        if view.context != scene + 0x930e00 {
             return None;
         }
         let mut state = self.state.lock().ok()?;
@@ -584,7 +584,7 @@ impl Capture {
     }
 
     fn base_view(&self, scene: usize, private: u32, view: View) -> Option<PhotoView> {
-        let owner = scene + 0x87f9e0 + 0x209b0;
+        let owner = scene + 0x87f9f0 + 0x209b0;
         if view.pose as usize != owner + 0x10
             || view.mode != 1
             || view.option != 0
@@ -612,7 +612,7 @@ impl Capture {
             pipeline: private,
             index,
         };
-        let manager = scene + 0x92ce30;
+        let manager = scene + 0x92ce40;
         let mode = |mode| unsafe { (self.engine.camera_mode)(manager, mode) } != 0;
         let desktop_mode = if mode(6) || mode(7) {
             0
@@ -630,12 +630,12 @@ impl Capture {
         };
         let angle = |offset| u32_at(self.base + offset).map(f32::from_bits);
         let first = if desktop_mode == 4 && third {
-            angle(0x504d2b0)?
+            angle(0x5052370)?
         } else {
             view.fov
         };
         let third_fov = if desktop_mode == 5 && !third {
-            angle(0x504d300)?
+            angle(0x50523c0)?
         } else {
             view.fov
         };
@@ -904,8 +904,8 @@ impl Capture {
         type Planet = unsafe extern "system" fn(usize, *const Point) -> usize;
         type Galaxy = unsafe extern "system" fn(i32, u8, *mut u8, *mut u8) -> usize;
         let mut compact = [0u16; 6];
-        let system = pointer(scene + 0x72b6b0)?;
-        let node = u32_at(scene + 0x72cf60)?;
+        let system = pointer(scene + 0x72b6c0)?;
+        let node = u32_at(scene + 0x72cf70)?;
         let position = if valid_node(node) {
             let transform: Transform = unsafe { std::mem::transmute(self.base + TRANSFORM) };
             let mut pose = Pose([[0.0; 4]; 4]);
@@ -913,7 +913,7 @@ impl Capture {
             pose.0[3]
         } else {
             let lanes: [f32; 8] =
-                floats(&memory::read::<32>((scene + 0x72d1c0) as *const u8).ok()?);
+                floats(&memory::read::<32>((scene + 0x72d1d0) as *const u8).ok()?);
             std::array::from_fn(|index| lanes[index] + lanes[index + 4])
         };
         if !position.iter().all(|value| value.is_finite()) {

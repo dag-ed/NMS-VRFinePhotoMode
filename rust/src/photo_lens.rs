@@ -11,7 +11,7 @@ use crate::{
     settings::PHOTO_FOV_RANGE,
 };
 
-use crate::game_build::edition_186923::photo_lens::*;
+use crate::game_build::edition_187408::photo_lens::*;
 
 static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
 static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];

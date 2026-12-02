@@ -469,7 +469,7 @@ impl Capture {
             .filter(|job| job.id == id && preview.schedule.accepts(id))?;
         if view.hmd == 0
             || view.pose.is_null()
-            || view.context != job.scene + 0x930df0
+            || view.context != job.scene + 0x930e00
             || !matches_target(job.scene + PHOTO_UI + 0x70, view.target, view.pipeline)
         {
             return None;

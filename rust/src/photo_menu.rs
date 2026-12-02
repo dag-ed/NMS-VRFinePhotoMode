@@ -1,6 +1,6 @@
 use crate::{
     capture::Pose,
-    game_build::edition_186923::{
+    game_build::edition_187408::{
         capture::{PHOTO_CAMERA_NODE, TRANSFORM},
         photo_ui::{
             HUD_PANEL_SIZE, HUD_ROOT_NODE, LOCAL_POSES, NODE_GENERATIONS, NODE_GRAPH,

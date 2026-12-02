@@ -11,7 +11,7 @@ use ash::vk::{self, Handle};
 
 use crate::{
     caller::with_caller,
-    game_build::edition_186923::display as game,
+    game_build::edition_187408::display as game,
     hooks::{self, Hook},
     memory,
 };
@@ -238,22 +238,22 @@ mod tests {
     fn draws_only_when_the_game_finalizes_the_stereo_image() {
         use vk::ImageLayout as L;
         assert!(final_transition(
-            0x2cb7c0b,
+            game::FINALIZE_VR_RETURN,
             L::SHADER_READ_ONLY_OPTIMAL,
             L::TRANSFER_SRC_OPTIMAL
         ));
         assert!(!final_transition(
-            0x1943605,
+            game::FINALIZE_VR_RETURN - 1,
             L::SHADER_READ_ONLY_OPTIMAL,
             L::TRANSFER_SRC_OPTIMAL
         ));
         assert!(!final_transition(
-            0x2cb7c0b,
+            game::FINALIZE_VR_RETURN,
             L::COLOR_ATTACHMENT_OPTIMAL,
             L::TRANSFER_SRC_OPTIMAL
         ));
         assert!(!final_transition(
-            0x2cb7c0b,
+            game::FINALIZE_VR_RETURN,
             L::SHADER_READ_ONLY_OPTIMAL,
             L::COLOR_ATTACHMENT_OPTIMAL
         ));

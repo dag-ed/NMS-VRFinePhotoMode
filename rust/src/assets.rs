@@ -17,7 +17,7 @@ use crate::{
 pub(crate) const STOCK_PIPELINE: &str = "PIPELINES/PIPELINEDEFERREDVR.BIN";
 pub(crate) const PHOTO_TEMPLATE: &str = "PIPELINES/NMSVR_PHOTO_TEMPLATE.BIN";
 const DESKTOP_PIPELINE: &str = "PIPELINES/PIPELINEDEFERRED.BIN";
-const DESKTOP_HASH: &str = "b8823278e6e0387da777aa173c78680ab1a277c75c2be81ab7ebfffff517c015";
+const DESKTOP_HASH: &str = "35afdb959f21c21c47e10c833ce8e5457a3b0b8b8a58ca73ecc140845fdd7e4e";
 const STOCK_UI: &str = "SHADERS/UI.SHADER.BIN";
 const SHADER_DIR: &str = "SHADERS/CODE/BIN/PC";
 const STOCK: [(&str, &str); 5] = [
