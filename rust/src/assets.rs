@@ -73,6 +73,12 @@ pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
         };
         bank.read(path)
     })?;
+    assets.extend(game_art_assets(banks)?);
+    Ok(assets)
+}
+
+pub(crate) fn game_art_assets(banks: &Path) -> io::Result<Vec<Asset>> {
+    let mut assets = Vec::new();
     let mut textures = archive::Archive::open(&banks.join("NMSARC.TexUI.pak"))?;
     let mut fonts = archive::Archive::open(&banks.join("NMSARC.fonts.pak"))?;
     assets.push(Asset {
@@ -92,6 +98,54 @@ pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
     Ok(assets)
 }
 
+pub(crate) fn verify_stock_renderer(banks: &Path) -> io::Result<()> {
+    let mut pipelines = archive::Archive::open(&banks.join("NMSARC.pipelines.pak"))?;
+    let mut shaders = archive::Archive::open(&banks.join("NMSARC.Shaders.pak"))?;
+    for (path, expected) in STOCK.into_iter().chain([(DESKTOP_PIPELINE, DESKTOP_HASH)]) {
+        let bank = if matches!(path, STOCK_PIPELINE | DESKTOP_PIPELINE) {
+            &mut pipelines
+        } else {
+            &mut shaders
+        };
+        verify_stock_asset(path, expected, &bank.read(path)?)?;
+    }
+    Ok(())
+}
+
+fn verify_stock_asset(path: &str, expected: &str, bytes: &[u8]) -> io::Result<()> {
+    if format!("{:x}", Sha256::digest(bytes)) != expected {
+        return Err(invalid(format!("Unexpected stock asset: {path}")));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn test_pipeline_archive(source: &Path, destination: &Path) -> io::Result<u64> {
+    let mut original = archive::Archive::open(source)?;
+    let manifest = format!("{STOCK_PIPELINE}\r\n{DESKTOP_PIPELINE}");
+    let stock = original.read(STOCK_PIPELINE)?;
+    let desktop = original.read(DESKTOP_PIPELINE)?;
+    let entries = [manifest.as_bytes(), &stock, &desktop];
+    let data_offset = 48 + 32 * entries.len() as u64;
+    let mut pack = Vec::new();
+    pack.extend_from_slice(b"HGPAK\0\0\0");
+    for value in [2, entries.len() as u64, 0, 0, data_offset] {
+        pack.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut offset = data_offset;
+    for entry in entries {
+        pack.extend_from_slice(&[0; 16]);
+        pack.extend_from_slice(&offset.to_le_bytes());
+        pack.extend_from_slice(&(entry.len() as u64).to_le_bytes());
+        offset += entry.len() as u64;
+    }
+    for entry in entries {
+        pack.extend_from_slice(entry);
+    }
+    fs::write(destination, pack)?;
+    Ok(data_offset + manifest.len() as u64)
+}
+
 fn build_renderer(
     size: Size,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
@@ -105,16 +159,12 @@ fn build_renderer(
     };
     for (path, expected) in STOCK {
         let bytes = read(path)?;
-        if format!("{:x}", Sha256::digest(&bytes)) != expected {
-            return Err(invalid(format!("Unexpected stock asset: {path}")));
-        }
+        verify_stock_asset(path, expected, &bytes)?;
         match path {
             STOCK_PIPELINE => {
                 let stock = pipeline::stock_photo(&bytes)?;
                 let desktop = read(DESKTOP_PIPELINE)?;
-                if format!("{:x}", Sha256::digest(&desktop)) != DESKTOP_HASH {
-                    return Err(invalid("Unexpected desktop photo pipeline"));
-                }
+                verify_stock_asset(DESKTOP_PIPELINE, DESKTOP_HASH, &desktop)?;
                 let template = pipeline::optical_template(&stock, &desktop)?;
                 add(PHOTO_RESOURCE, sized_photo(&template, size)?);
                 add(PREVIEW_RESOURCE, sized_preview(&template, size)?);

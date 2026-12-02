@@ -47,6 +47,8 @@ PEの小さなテスト画像で、ファイル内のセクション位置と優
 
 追加テストでは、対応済みの実行ファイルと素材に加え、同じ実行ファイルをベースアドレスだけ変更してリベースしたコピーを環境変数 `NMSVR_TEST_COMPATIBLE_EXE` に、純正の `PCBANKS` を `NMSVR_TEST_STOCK_BANKS` に渡す。配布ZIPから展開したセットアップで、両方式ともそのコピーに新規導入できた。小さなテストプロセスでは、DLLのロードとASIの初期化から素材の退避と子プロセスの起動を確認した。未対応ビルドでの素材の読み込み順と復帰は、実ゲームでは未確認。
 
+同じオフラインテストで、読み取り可能な純正パイプラインのアーカイブのデータを1バイト変え、ファイルのサイズと更新日時を維持した。純正7.16とリベースした実行ファイルの両方で、変更した素材を検出して撮影を停止し、セットアップの確認処理が非互換を報告することを確認した。元の内容を戻すと撮影用素材が復帰する。DLL・ASI両構成で確認した。起動時は撮影素材の生成元だけを照合し、写真や通常プレイ中の各フレームでは検証しない。
+
 Steam Frameでは、2026年12月2日にSteam版7.16へ互換性チェック版のDLLを適用し、Steamから通常のVR起動を行った。検証用セーブでゲーム内シャッターを使い、2560×1440のJPEGを2枚保存できた。どちらにもグリフと銀河名が写り、2枚目では背景のボケを確認した。Steamの終了コードは0。既知のビルドでの起動・撮影・終了を確認した。未対応ビルドの検出と復帰は上記のオフライン検証の範囲。
 
 ### Steam版7.16（内部ビルド187408）
@@ -78,6 +80,7 @@ py -3.13 -m unittest discover -s tools/save -p 'test_*.py'
 $env:NMSVR_TEST_STAGE = (Resolve-Path 'build/rust-package-test').Path
 $env:NMSVR_TEST_EXE = Join-Path $env:NMSVR_TEST_STAGE 'Binaries/NMS.exe'
 $env:NMSVR_TEST_GLYPH_DIR = Join-Path $env:NMSVR_TEST_STAGE 'Binaries/NMSVR_FinePhotoMode_Rust/vr_photo/assets'
+$env:NMSVR_TEST_STOCK_BANKS = Join-Path $env:NMSVR_TEST_STAGE 'GAMEDATA/PCBANKS'
 $env:NMSVR_PAUSE_DECISION_OUT = Join-Path (Resolve-Path build).Path 'rust-pause-decision.bin'
 cargo test --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
 ```

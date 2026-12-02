@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{BUILD_187408, image};
-use crate::{assets::game_assets, settings::Size};
+use crate::assets::{game_art_assets, verify_stock_renderer};
 
 const FILE: &str = "build-compatibility.json";
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const MAX_IMAGE: u64 = 256 * 1024 * 1024;
 pub(super) const REFERENCE_LAYOUT: [u8; 32] = [
     0xb4, 0x21, 0x08, 0x71, 0x43, 0xf2, 0xbe, 0x22, 0x0c, 0xbd, 0x87, 0x36, 0xa6, 0x7b, 0xdf, 0x64,
@@ -34,6 +34,7 @@ struct Report {
     game_sha256: [u8; 32],
     reference_layout_sha256: [u8; 32],
     banks: [Bank; 4],
+    stock_renderer_current: Option<bool>,
     outcome: Outcome,
 }
 
@@ -128,7 +129,8 @@ impl Report {
 pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Decision> {
     let mut file = File::open(executable)?;
     let sha = digest(&mut file)?;
-    if sha == BUILD_187408 {
+    let known = sha == BUILD_187408;
+    if known && verify_stock_renderer(&banks(executable)?).is_ok() {
         return Ok(Decision::Ready);
     }
     let Some(report) = Report::read(package).filter(|report| report.applies_to(sha)) else {
@@ -136,6 +138,17 @@ pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Deci
     };
     if !bank_snapshot(executable).is_ok_and(|current| current == report.banks) {
         return Ok(Decision::Analyze);
+    }
+    let previous = match &report.outcome {
+        Outcome::Compatible => Some(true),
+        Outcome::Unsupported(_) => report.stock_renderer_current,
+    };
+    if let Some(previous) = previous {
+        // The exact-build stock inputs were already found invalid above.
+        let current = !known && verify_stock_renderer(&banks(executable)?).is_ok();
+        if current != previous {
+            return Ok(Decision::Analyze);
+        }
     }
     Ok(match report.outcome {
         // The local cache cannot grant a different game layout native access.
@@ -148,7 +161,12 @@ pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Deci
 /// Only setup is allowed to prepare installed assets and modules afterward.
 pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io::Result<()> {
     let sha = digest(file)?;
-    if sha == BUILD_187408 {
+    let known = sha == BUILD_187408;
+    let root = banks(executable)?;
+    let known_stock_error = known
+        .then(|| verify_stock_renderer(&root))
+        .and_then(Result::err);
+    if known && known_stock_error.is_none() {
         return Ok(());
     }
     let _lock = OpenOptions::new()
@@ -158,13 +176,19 @@ pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io:
         .share_mode(0)
         .open(package.join("build-compatibility.lock"))?;
     let sources = bank_snapshot(executable)?;
-    let outcome = if !matches_layout(file, sha)? {
+    let mut stock_renderer_current = None;
+    let outcome = if let Some(error) = known_stock_error {
+        stock_renderer_current = Some(false);
+        Outcome::Unsupported(format!("The game's photo assets changed: {error}"))
+    } else if !matches_layout(file, sha)? {
         Outcome::Unsupported(
             "The game's loaded code, data or relative addresses changed. Update VR Photo Mode."
                 .into(),
         )
     } else {
-        match game_assets(&banks(executable)?, Size::BASE_THUMBNAIL) {
+        let stock = verify_stock_renderer(&root);
+        stock_renderer_current = Some(stock.is_ok());
+        match stock.and_then(|()| game_art_assets(&root)) {
             Ok(_) => Outcome::Compatible,
             Err(error)
                 if matches!(
@@ -187,6 +211,7 @@ pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io:
         game_sha256: sha,
         reference_layout_sha256: REFERENCE_LAYOUT,
         banks: sources,
+        stock_renderer_current,
         outcome,
     };
     report.publish(package)?;
@@ -210,6 +235,7 @@ mod tests {
                 length: 0,
                 modified: SystemTime::UNIX_EPOCH,
             }),
+            stock_renderer_current: Some(true),
             outcome: Outcome::Compatible,
         };
         assert!(report.applies_to([9; 32]));
