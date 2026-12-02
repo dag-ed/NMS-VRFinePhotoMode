@@ -73,6 +73,12 @@ pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
         };
         bank.read(path)
     })?;
+    assets.extend(game_art_assets(banks)?);
+    Ok(assets)
+}
+
+pub(crate) fn game_art_assets(banks: &Path) -> io::Result<Vec<Asset>> {
+    let mut assets = Vec::new();
     let mut textures = archive::Archive::open(&banks.join("NMSARC.TexUI.pak"))?;
     let mut fonts = archive::Archive::open(&banks.join("NMSARC.fonts.pak"))?;
     assets.push(Asset {

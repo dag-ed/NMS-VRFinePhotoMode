@@ -10,10 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{BUILD_187408, image};
-use crate::{
-    assets::{game_assets, verify_stock_renderer},
-    settings::Size,
-};
+use crate::assets::{game_art_assets, verify_stock_renderer};
 
 const FILE: &str = "build-compatibility.json";
 const SCHEMA: u32 = 2;
@@ -189,18 +186,16 @@ pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io:
                 .into(),
         )
     } else {
-        match game_assets(&root, Size::BASE_THUMBNAIL) {
-            Ok(_) => {
-                stock_renderer_current = Some(true);
-                Outcome::Compatible
-            }
+        let stock = verify_stock_renderer(&root);
+        stock_renderer_current = Some(stock.is_ok());
+        match stock.and_then(|()| game_art_assets(&root)) {
+            Ok(_) => Outcome::Compatible,
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::InvalidData | io::ErrorKind::NotFound
                 ) =>
             {
-                stock_renderer_current = Some(verify_stock_renderer(&root).is_ok());
                 Outcome::Unsupported(format!("The game's photo assets changed: {error}"))
             }
             Err(error) => return Err(error),

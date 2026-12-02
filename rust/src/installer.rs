@@ -1075,6 +1075,12 @@ mod tests {
         changed.write_all(&[payload[0] ^ 1])?;
         changed.set_modified(original.modified()?)?;
         drop(changed);
+        let write_payload = |byte: u8| -> io::Result<()> {
+            let mut file = OpenOptions::new().write(true).open(&pipeline_bank)?;
+            file.seek(io::SeekFrom::Start(stock_pipeline_offset))?;
+            file.write_all(&[byte])?;
+            file.set_modified(original.modified()?)
+        };
         assert_eq!(fs::metadata(&pipeline_bank)?.len(), original.len());
         assert_eq!(
             fs::metadata(&pipeline_bank)?.modified()?,
@@ -1100,7 +1106,17 @@ mod tests {
             Decision::Rejected
         );
 
+        write_payload(payload[0])?;
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert!(!active.exists());
+        analyze_installed_build(&package)?;
+        assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
+
         fs::copy(&baseline, &game)?;
+        write_payload(payload[0] ^ 1)?;
         assert_eq!(
             prepare_launch(&game, load_method, false)?,
             Decision::Analyze
@@ -1115,11 +1131,7 @@ mod tests {
         );
         assert!(!active.exists());
 
-        let mut repaired = OpenOptions::new().write(true).open(&pipeline_bank)?;
-        repaired.seek(io::SeekFrom::Start(stock_pipeline_offset))?;
-        repaired.write_all(&payload)?;
-        repaired.set_modified(original.modified()?)?;
-        drop(repaired);
+        write_payload(payload[0])?;
         assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
         assert!(active.join("renderer.bin").is_file());
         assert!(!inactive.exists());
