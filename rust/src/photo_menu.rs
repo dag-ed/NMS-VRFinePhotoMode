@@ -104,7 +104,7 @@ fn wrist_projector(base: usize, scene: usize) -> Option<(u32, bool)> {
 fn set_node_visible(base: usize, node: u32, visible: bool) {
     type SetVisible = unsafe extern "system" fn(u32, u8);
     // The UI thread uses the stock setter, which validates the node generation
-    // and updates the visibility bit without overwriting other flags.
+    // and updates visibility along with the engine's hide-side invalidation.
     let set: SetVisible = unsafe { std::mem::transmute(base + SET_NODE_VISIBLE) };
     unsafe { set(node, visible.into()) };
 }
