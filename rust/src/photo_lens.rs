@@ -23,6 +23,11 @@ const FOCUS_WIDTH: usize = 4;
 const LENS_FLARE: usize = 5;
 const PREVIEW: usize = 6;
 
+// The native Depth of Field row formats 0 as Off and 2 as On.
+const DEPTH_OF_FIELD_FORMAT: i32 = 5;
+const TOGGLE_OFF: f32 = 0.0;
+const TOGGLE_ON: f32 = 2.0;
+
 pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
 
 struct OptionSpec {
@@ -32,6 +37,19 @@ struct OptionSpec {
     format: i32,
     choices: &'static [f32],
     default: f32,
+}
+
+impl OptionSpec {
+    const fn toggle(key: &'static [u8]) -> Self {
+        Self {
+            key,
+            range: TOGGLE_OFF..=TOGGLE_ON,
+            step: TOGGLE_ON - TOGGLE_OFF,
+            format: DEPTH_OF_FIELD_FORMAT,
+            choices: &[TOGGLE_OFF, TOGGLE_ON],
+            default: TOGGLE_OFF,
+        }
+    }
 }
 
 const OPTIONS: [OptionSpec; 7] = [
@@ -55,7 +73,7 @@ const OPTIONS: [OptionSpec; 7] = [
         key: b"DEPTH_OF_FIELD\0",
         range: 0.0..=3.0,
         step: 1.0,
-        format: 5,
+        format: DEPTH_OF_FIELD_FORMAT,
         choices: &[],
         default: 0.0,
     },
@@ -75,22 +93,8 @@ const OPTIONS: [OptionSpec; 7] = [
         choices: &FOCUS_WIDTHS,
         default: 4.0,
     },
-    OptionSpec {
-        key: b"LENS FLARE\0",
-        range: 0.0..=100.0,
-        step: 100.0,
-        format: 1,
-        choices: &[],
-        default: 0.0,
-    },
-    OptionSpec {
-        key: b"CAPTURE PREVIEW\0",
-        range: 0.0..=100.0,
-        step: 100.0,
-        format: 1,
-        choices: &[],
-        default: 0.0,
-    },
+    OptionSpec::toggle(b"LENS FLARE\0"),
+    OptionSpec::toggle(b"CAPTURE PREVIEW\0"),
 ];
 
 #[repr(C)]
@@ -237,11 +241,11 @@ pub(crate) fn focus() -> Focus {
 }
 
 pub(crate) fn lens_flare() -> bool {
-    value(LENS_FLARE) != 0.0
+    value(LENS_FLARE) == TOGGLE_ON
 }
 
 pub(crate) fn preview_enabled() -> bool {
-    value(PREVIEW) != 0.0
+    value(PREVIEW) == TOGGLE_ON
 }
 
 type Allocate = unsafe extern "system" fn(usize, *const c_char, i32, *const c_char) -> usize;
@@ -405,6 +409,38 @@ pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
         // The stock page renderer requires at least one selectable row.
         if (*group).options.count == 0 {
             (*list).count = 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_lens_options_use_the_native_off_and_on_choices() {
+        for index in [LENS_FLARE, PREVIEW] {
+            let spec = &OPTIONS[index];
+            // The desktop Lens formatter uses 0 for Off and 2 for On.
+            assert_eq!(spec.format, 5);
+            assert_eq!(spec.range, 0.0..=2.0);
+            assert_eq!(spec.step, 2.0);
+            assert_eq!(spec.default, 0.0);
+            let callback = [0, index];
+            let selected = || {
+                if index == LENS_FLARE {
+                    lens_flare()
+                } else {
+                    preview_enabled()
+                }
+            };
+
+            VALUES[index].store(spec.default.to_bits(), Ordering::Relaxed);
+            assert!(!selected());
+            unsafe { set(callback.as_ptr() as usize, &2.0) };
+            assert!(selected());
+            unsafe { set(callback.as_ptr() as usize, &0.0) };
+            assert!(!selected());
         }
     }
 }
