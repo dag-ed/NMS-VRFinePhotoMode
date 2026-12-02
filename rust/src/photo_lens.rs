@@ -2,7 +2,7 @@
 use std::{
     ffi::c_char,
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
 use crate::game_build::edition_187408::photo_lens::*;
 
 static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
+static DEFAULT_GLYPHS: AtomicBool = AtomicBool::new(false);
 static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];
 const FOV: usize = 0;
 const ROLL: usize = 1;
@@ -22,6 +23,7 @@ const FOCUS_DISTANCE: usize = 3;
 const FOCUS_WIDTH: usize = 4;
 const LENS_FLARE: usize = 5;
 const PREVIEW: usize = 6;
+const GLYPHS: usize = 7;
 
 // The native Depth of Field row formats 0 as Off and 2 as On.
 const DEPTH_OF_FIELD_FORMAT: i32 = 5;
@@ -52,7 +54,7 @@ impl OptionSpec {
     }
 }
 
-const OPTIONS: [OptionSpec; 7] = [
+const OPTIONS: [OptionSpec; 8] = [
     OptionSpec {
         key: b"FIELD_OF_VIEW\0",
         range: PHOTO_FOV_RANGE,
@@ -95,6 +97,7 @@ const OPTIONS: [OptionSpec; 7] = [
     },
     OptionSpec::toggle(b"LENS FLARE\0"),
     OptionSpec::toggle(b"CAPTURE PREVIEW\0"),
+    OptionSpec::toggle(b"GLYPHS AND GALAXY\0"),
 ];
 
 #[repr(C)]
@@ -222,9 +225,31 @@ pub(crate) fn roll() -> f32 {
 
 pub(crate) fn reset() {
     VALUES[FOV].store(DEFAULT.load(Ordering::Relaxed), Ordering::Relaxed);
-    for (value, spec) in VALUES[FOV + 1..].iter().zip(&OPTIONS[FOV + 1..]) {
+    for (value, spec) in VALUES[FOV + 1..GLYPHS]
+        .iter()
+        .zip(&OPTIONS[FOV + 1..GLYPHS])
+    {
         value.store(spec.default.to_bits(), Ordering::Relaxed);
     }
+    reset_glyphs();
+}
+
+fn begin_glyphs(default: bool) {
+    DEFAULT_GLYPHS.store(default, Ordering::Relaxed);
+    reset_glyphs();
+}
+
+fn reset_glyphs() {
+    let default = if DEFAULT_GLYPHS.load(Ordering::Relaxed) {
+        TOGGLE_ON
+    } else {
+        TOGGLE_OFF
+    };
+    VALUES[GLYPHS].store(default.to_bits(), Ordering::Relaxed);
+}
+
+pub(crate) fn include_glyphs(menu_visible: bool) -> bool {
+    menu_visible && value(GLYPHS) == TOGGLE_ON
 }
 
 pub(crate) fn focus() -> Focus {
@@ -287,46 +312,75 @@ fn key_matches(address: usize, prefix: &[u8]) -> bool {
     memory::read::<32>(address as *const u8).is_ok_and(|key| key.starts_with(prefix))
 }
 
-unsafe fn append_options(base: usize, group: *mut Group) {
-    let list = unsafe { ptr::addr_of_mut!((*group).options) };
+unsafe fn append_option(base: usize, list: *mut NativeList, index: usize) -> bool {
     let allocate: Allocate = unsafe { std::mem::transmute(base + ALLOCATE) };
     let construct: ConstructFloat = unsafe { std::mem::transmute(base + CONSTRUCT_FLOAT) };
     let append: AppendOption = unsafe { std::mem::transmute(base + APPEND_OPTION) };
     let empty = (base + EMPTY_STRING) as *const c_char;
-    for (index, spec) in OPTIONS.iter().enumerate() {
-        let option = unsafe { allocate(0x100, empty, 0, empty) };
-        if option == 0 {
-            break;
-        }
-        let mut key = [0; 32];
-        key[..spec.key.len()].copy_from_slice(spec.key);
-        let mut getter = Callback::default();
-        let mut setter = Callback::default();
-        let mut enabled = Callback::default();
-        getter.initialize(&GETTER as *const _ as usize, index);
-        setter.initialize(&SETTER as *const _ as usize, index);
-        unsafe {
-            construct(
-                option,
-                &key,
-                *spec.range.start(),
-                *spec.range.end(),
-                spec.step,
-                spec.format,
-                &mut getter,
-                &mut setter,
-                &mut enabled,
-            );
-            // The native list owns the option, including destruction at scene teardown.
-            append(list, &option);
+    let spec = &OPTIONS[index];
+    let option = unsafe { allocate(0x100, empty, 0, empty) };
+    if option == 0 {
+        return false;
+    }
+    let mut key = [0; 32];
+    key[..spec.key.len()].copy_from_slice(spec.key);
+    let mut getter = Callback::default();
+    let mut setter = Callback::default();
+    let mut enabled = Callback::default();
+    getter.initialize(&GETTER as *const _ as usize, index);
+    setter.initialize(&SETTER as *const _ as usize, index);
+    unsafe {
+        construct(
+            option,
+            &key,
+            *spec.range.start(),
+            *spec.range.end(),
+            spec.step,
+            spec.format,
+            &mut getter,
+            &mut setter,
+            &mut enabled,
+        );
+        // The native list owns the option, including destruction at scene teardown.
+        append(list, &option);
+    }
+    true
+}
+
+fn matches_option(base: usize, option: usize, spec: &OptionSpec) -> bool {
+    option != 0
+        && memory::read::<8>(option as *const u8)
+            .is_ok_and(|word| usize::from_le_bytes(word) == base + FLOAT_VTABLE)
+        && key_matches(option + 8, spec.key)
+}
+
+unsafe fn update_scene_glyph_option(base: usize, scene: *mut Group) {
+    // The native Scene group owns this list even when the editor is reopened.
+    let list = unsafe { ptr::addr_of_mut!((*scene).options) };
+    let NativeList {
+        count,
+        capacity,
+        data,
+    } = unsafe { list.read() };
+    if count > capacity || count > 32 || (count != 0 && data == 0) {
+        return;
+    }
+    for index in 0..count as usize {
+        let option = unsafe { (data as *const usize).add(index).read() };
+        if matches_option(base, option, &OPTIONS[GLYPHS]) {
+            let refresh: Refresh = unsafe { std::mem::transmute(base + REFRESH_FLOAT) };
+            unsafe { refresh(option) };
+            return;
         }
     }
+    unsafe { append_option(base, list, GLYPHS) };
 }
 
 /// Call on the native UI thread after entering local VR Photo Mode. The caller
 /// must provide the supported game image and its live Photo Mode editor.
-pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
+pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32, glyphs: bool) {
     DEFAULT.store(default.to_bits(), Ordering::Relaxed);
+    begin_glyphs(glyphs);
     reset();
 
     let list = (ui + GROUPS) as *mut NativeList;
@@ -340,18 +394,15 @@ pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
     if count == 0 || count > capacity || data == 0 || !key_matches(data, b"SCENE\0") {
         return;
     }
+    unsafe { update_scene_glyph_option(base, data as *mut Group) };
     let lens = data + size_of::<Group>();
     if count == 2 && key_matches(lens, b"LENS\0") {
         let options = unsafe { &(*(lens as *const Group)).options };
-        if options.count as usize <= OPTIONS.len() && options.data != 0 {
+        if options.count as usize <= GLYPHS && options.data != 0 {
             let refresh: Refresh = unsafe { std::mem::transmute(base + REFRESH_FLOAT) };
             for (index, spec) in OPTIONS.iter().take(options.count as usize).enumerate() {
                 let option = unsafe { (options.data as *const usize).add(index).read() };
-                if option != 0
-                    && memory::read::<8>(option as *const u8)
-                        .is_ok_and(|word| usize::from_le_bytes(word) == base + FLOAT_VTABLE)
-                    && key_matches(option + 8, spec.key)
-                {
+                if matches_option(base, option, spec) {
                     unsafe { refresh(option) };
                 }
             }
@@ -405,7 +456,12 @@ pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
         (grown + size_of::<Group>()) as *mut Group
     };
     unsafe {
-        append_options(base, group);
+        let options = ptr::addr_of_mut!((*group).options);
+        for index in 0..GLYPHS {
+            if !append_option(base, options, index) {
+                break;
+            }
+        }
         // The stock page renderer requires at least one selectable row.
         if (*group).options.count == 0 {
             (*list).count = 1;
@@ -416,6 +472,30 @@ pub(crate) unsafe fn start_session(base: usize, ui: usize, default: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_glyph_selection_is_local_to_the_session_and_gated_by_the_menu() {
+        begin_glyphs(true);
+        assert!(include_glyphs(true));
+        assert!(!include_glyphs(false));
+        let callback = [0, GLYPHS];
+        let first_shutter = include_glyphs(true);
+        unsafe { set(callback.as_ptr() as usize, &TOGGLE_OFF) };
+        let second_shutter = include_glyphs(true);
+        assert!(first_shutter);
+        assert!(!second_shutter);
+        reset_glyphs();
+        assert!(include_glyphs(true));
+
+        begin_glyphs(false);
+        assert!(!include_glyphs(true));
+        unsafe { set(callback.as_ptr() as usize, &TOGGLE_ON) };
+        assert!(include_glyphs(true));
+        assert!(!include_glyphs(false));
+        assert!(include_glyphs(true));
+        begin_glyphs(false);
+        assert!(!include_glyphs(true));
+    }
 
     #[test]
     fn binary_lens_options_use_the_native_off_and_on_choices() {

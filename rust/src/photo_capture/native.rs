@@ -865,7 +865,7 @@ impl Capture {
                 focus: photo_lens::focus().selector(),
                 lens_flare: photo_lens::lens_flare(),
             },
-            self.art.is_some() && game.menu_visible(ui) && settings.options.include_glyphs,
+            self.art.is_some() && photo_lens::include_glyphs(game.menu_visible(ui)),
         ))
     }
 
