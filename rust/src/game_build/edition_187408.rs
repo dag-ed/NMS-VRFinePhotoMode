@@ -76,6 +76,7 @@ pub(crate) mod photo_lens {
     pub(crate) const EMPTY_STRING: usize = 0x4b17030;
     pub(crate) const CONSTRUCT_FLOAT: usize = 0x9c0b00;
     pub(crate) const FLOAT_VTABLE: usize = 0x4b5d8f0;
+    pub(crate) const FORMAT_FLOAT: usize = 0x9c0200;
     pub(crate) const REFRESH_FLOAT: usize = 0x9c0ad0;
     pub(crate) const APPEND_OPTION: usize = 0x9c0f50;
     pub(crate) const GROW_GROUPS: usize = 0x9c32a0;
