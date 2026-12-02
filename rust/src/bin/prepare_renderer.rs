@@ -12,12 +12,24 @@ use xinput9_1_0::{
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.as_slice() == ["--install"] {
+    if args.as_slice() == ["--install"]
+        || args.as_slice() == ["--check-build"]
+        || args.as_slice() == ["--check-build-background"]
+    {
         let executable = env::current_exe()?;
         let package = executable
             .parent()
             .ok_or_else(|| io::Error::other("Missing package directory"))?;
-        return xinput9_1_0::installer::install(package);
+        if args.as_slice() == ["--install"] {
+            return xinput9_1_0::installer::install(package);
+        }
+        let result = xinput9_1_0::installer::analyze_installed_build(package);
+        if args.as_slice() == ["--check-build-background"] {
+            show_build_status(&result);
+        } else if result.is_ok() {
+            println!("The game build is compatible. Restart the game to enable VR Photo Mode.");
+        }
+        return result;
     }
     let (output, assets) = match args.as_slice() {
         [mode, game, settings, output] if mode == "--game" => {
@@ -60,6 +72,28 @@ fn main() -> io::Result<()> {
         }
     };
     publish_assets(Path::new(output), assets)
+}
+
+fn show_build_status(result: &io::Result<()>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+
+    let message = match result {
+        Ok(()) => {
+            "This game update is compatible. Restart the game to enable VR Photo Mode.".into()
+        }
+        Err(error) => format!("VR Photo Mode was paused for this game update.\n\n{error}"),
+    };
+    let title: Vec<_> = "VR Photo Mode".encode_utf16().chain([0]).collect();
+    let message: Vec<_> = message.encode_utf16().chain([0]).collect();
+    // The setup process owns these buffers and does not block the game process.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        )
+    };
 }
 
 fn publish_assets(output: &Path, assets: Vec<Asset>) -> io::Result<()> {

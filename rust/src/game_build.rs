@@ -1,10 +1,13 @@
 //! The native hook offsets and shipped pipeline layout target this Windows build.
 use std::{fs::File, io, path::Path, ptr::null};
 
-use sha2::{Digest, Sha256};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
+pub(crate) mod compatibility;
 pub(crate) mod edition_187408;
+mod image;
+
+pub(crate) use compatibility::{Decision, analyze};
 
 const BUILD_187408: [u8; 32] = [
     0x6b, 0x65, 0x6b, 0x4f, 0x21, 0x3c, 0x0f, 0x31, 0x0e, 0x5a, 0x5b, 0x89, 0xf6, 0x84, 0x82, 0x99,
@@ -15,20 +18,25 @@ pub(crate) fn verify(path: &Path) -> io::Result<()> {
     verify_contents(&mut File::open(path)?)
 }
 
-pub(crate) fn verify_contents(input: &mut impl io::Read) -> io::Result<()> {
-    let mut hash = Sha256::new();
-    io::copy(input, &mut hash)?;
-    if hash.finalize()[..] != BUILD_187408 {
-        return Err(io::Error::other("Unsupported No Man's Sky executable"));
+fn verify_contents(input: &mut impl io::Read) -> io::Result<()> {
+    if compatibility::digest(input)? != BUILD_187408 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Unsupported No Man's Sky executable",
+        ));
     }
     Ok(())
+}
+
+pub(crate) fn check_launch(executable: &Path, package: &Path) -> io::Result<Decision> {
+    compatibility::check_launch(executable, package)
 }
 
 pub(crate) struct VerifiedGame(usize);
 
 impl VerifiedGame {
-    pub(crate) fn current() -> io::Result<Self> {
-        verify(&std::env::current_exe()?)?;
+    /// Safety: the early startup path must have accepted the current executable.
+    pub(crate) unsafe fn mapped() -> io::Result<Self> {
         // A null name obtains the process image. It stays mapped until exit.
         let image = unsafe { GetModuleHandleW(null()) };
         if image.is_null() {
