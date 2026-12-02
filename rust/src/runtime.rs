@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    armour, debug_error,
+    armour, debug_error, display,
     game_build::VerifiedGame,
     installer::{self, CONFIG, DIMENSIONS, LoadMethod, PACKAGE},
     pause, photo_capture, photo_ui,
@@ -46,6 +46,9 @@ impl CaptureSetup {
         // adapter is available. Never publish that adapter if capture failed.
         unsafe { photo_capture::install(base, &self.assets, &self.game_data, self.settings.size)? };
         unsafe { photo_ui::install(base, self.config.clone(), self.settings)? };
+        if let Err(error) = unsafe { display::install(base) } {
+            debug_error("VR photo display unavailable", &error);
+        }
         if let Err(error) =
             unsafe { settings_ui::install(base, self.config, executable.to_owned(), self.settings) }
         {

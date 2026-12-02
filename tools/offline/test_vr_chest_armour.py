@@ -8,15 +8,15 @@ import pefile
 
 from game_fixture import Fixture, OBJECT, RETURN, STACK, supported_game
 
-LOCAL, NETWORK, FULL_SIM = 0x4B1EC78, 0x4B20E10, 0x4B20948
-START, END = 0x154EB2E, 0x154EB77
+LOCAL, NETWORK, FULL_SIM = 0x4B23C80, 0x4B25EA0, 0x4B259D8
+START, END = 0x155262E, 0x1552677
 HANDLE = 0x80007
 
 
 def run(pe, base, tables, model, vr, equipped, remote_vr, library=()):
     f = Fixture(pe)
-    for lo, hi in ((START, END), (0x2DEBF0, 0x2DEC05), (0x1CF2E0, 0x1CF2E3),
-                   (0x328C50, 0x328C58)):
+    for lo, hi in ((START, END), (0x2DF2F0, 0x2DF305), (0x1CF3E0, 0x1CF3E3),
+                   (0x3293A0, 0x3293A8)):
         f.bytes(base + lo, pe.get_data(lo, hi - lo))
     for address, data in library:
         f.bytes(address, data)
@@ -26,10 +26,10 @@ def run(pe, base, tables, model, vr, equipped, remote_vr, library=()):
     f.put(OBJECT, "Q", player)
     f.put(base + model + 0x30, "Q", tables[model])
     f.put(OBJECT + 0x10010, "I", 5 if vr else 1)
-    f.stub(base + 0x1CBA30, lambda: f.reg("RAX", OBJECT + 0x10000))
-    f.stub(base + 0x2C53850, lambda: f.put(f.reg("RCX"), "I", HANDLE if equipped else 0x7FFFF))
+    f.stub(base + 0x1CBB30, lambda: f.reg("RAX", OBJECT + 0x10000))
+    f.stub(base + 0x2C57870, lambda: f.put(f.reg("RCX"), "I", HANDLE if equipped else 0x7FFFF))
     disabled = []
-    f.stub(base + 0x1882880, lambda: disabled.append((f.reg("RCX"), f.reg("RDX"))))
+    f.stub(base + 0x1886450, lambda: disabled.append((f.reg("RCX"), f.reg("RDX"))))
     f.reg("RBX", OBJECT)
     f.reg("RBP", STACK - 0x500)
     f.run(base + START, base + END)

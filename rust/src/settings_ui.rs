@@ -18,7 +18,7 @@ use crate::{
     settings::{PhotoConfig, ResolutionMode, Settings},
 };
 
-use crate::game_build::edition_186923::settings_ui::*;
+use crate::game_build::edition_187408::settings_ui::*;
 
 const RESTART_TITLE: &CStr = c"UI_POPUP_RESTART_TITLE";
 const SAVE_ERROR: &CStr = c"Could not save VR photo settings";
@@ -479,7 +479,10 @@ pub(crate) unsafe fn install(
     applied: Settings,
 ) -> io::Result<()> {
     let call = memory::read::<5>((base + CAMERA_FOOTER_RETURN - 5) as *const u8)?;
-    if call != [0xe8, 0xce, 0x86, 0xac, 0xff] {
+    let displacement = i32::from_le_bytes([call[1], call[2], call[3], call[4]]);
+    if call[0] != 0xe8
+        || CAMERA_FOOTER_RETURN.checked_add_signed(displacement as isize) != Some(OPTIONS_FOOTER)
+    {
         return Err(io::Error::other("Camera options footer does not match"));
     }
     let title = CString::new(format!(

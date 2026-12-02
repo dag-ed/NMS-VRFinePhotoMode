@@ -5,7 +5,7 @@ from hashlib import file_digest
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE
 from unicorn import x86_const as x
 
-SUPPORTED_BUILD = "966bad4d8a665dd65a593c5e55f0a8e8b5029ffaae176f016c4b283a46630075"
+SUPPORTED_BUILD = "6b656b4f213c0f310e5a5b89f684829913f21812b67cae8aa846c480d0f12521"
 STACK = 0x20000008
 APP = 0x30000000
 OBJECT = 0x40000000
@@ -63,5 +63,5 @@ def supported_game(path):
     game = path.resolve(strict=True)
     with game.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != SUPPORTED_BUILD:
-            raise ValueError("Unsupported game build (expected internal build 186923)")
+            raise ValueError("Unsupported game build (expected internal build 187408)")
     return game

@@ -11,7 +11,7 @@ use crate::{
     settings::PHOTO_FOV_RANGE,
 };
 
-use crate::game_build::edition_186923::photo_lens::*;
+use crate::game_build::edition_187408::photo_lens::*;
 
 static DEFAULT: AtomicU32 = AtomicU32::new(60.0f32.to_bits());
 static VALUES: [AtomicU32; OPTIONS.len()] = [const { AtomicU32::new(0) }; OPTIONS.len()];
@@ -21,6 +21,7 @@ const DOF: usize = 2;
 const FOCUS_DISTANCE: usize = 3;
 const FOCUS_WIDTH: usize = 4;
 const LENS_FLARE: usize = 5;
+const PREVIEW: usize = 6;
 
 pub(crate) const ROLL_RANGE: std::ops::RangeInclusive<f32> = -180.0..=180.0;
 
@@ -33,7 +34,7 @@ struct OptionSpec {
     default: f32,
 }
 
-const OPTIONS: [OptionSpec; 6] = [
+const OPTIONS: [OptionSpec; 7] = [
     OptionSpec {
         key: b"FIELD_OF_VIEW\0",
         range: PHOTO_FOV_RANGE,
@@ -76,6 +77,14 @@ const OPTIONS: [OptionSpec; 6] = [
     },
     OptionSpec {
         key: b"LENS FLARE\0",
+        range: 0.0..=100.0,
+        step: 100.0,
+        format: 1,
+        choices: &[],
+        default: 0.0,
+    },
+    OptionSpec {
+        key: b"CAPTURE PREVIEW\0",
         range: 0.0..=100.0,
         step: 100.0,
         format: 1,
@@ -229,6 +238,10 @@ pub(crate) fn focus() -> Focus {
 
 pub(crate) fn lens_flare() -> bool {
     value(LENS_FLARE) != 0.0
+}
+
+pub(crate) fn preview_enabled() -> bool {
+    value(PREVIEW) != 0.0
 }
 
 type Allocate = unsafe extern "system" fn(usize, *const c_char, i32, *const c_char) -> usize;

@@ -10,13 +10,15 @@ use std::{
 };
 
 use crate::{
+    display,
+    display_geometry::Frame,
     hooks::{self, Hook},
-    memory, openvr_frame, openvr_input, photo_capture, photo_lens,
+    memory, openvr_frame, openvr_input, photo_capture, photo_lens, photo_menu,
     settings::Settings,
 };
 
-pub(crate) use crate::game_build::edition_186923::photo_ui::PHOTO_UI;
-use crate::game_build::edition_186923::photo_ui::*;
+pub(crate) use crate::game_build::edition_187408::photo_ui::PHOTO_UI;
+use crate::game_build::edition_187408::photo_ui::*;
 
 static GAME: OnceLock<Game> = OnceLock::new();
 static ORIGINAL_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -24,6 +26,7 @@ static ORIGINAL_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_RESET: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SELECT: AtomicUsize = AtomicUsize::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_SCENE: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Game {
     base: usize,
@@ -33,9 +36,9 @@ pub(crate) struct Game {
 
 struct Session {
     settings: Settings,
-    active: bool,
     origin: Option<[f32; 3]>,
     frame_angles: Option<(f32, f32)>,
+    menu: photo_menu::Follow,
     shortcut_status: i32,
     shortcut_retry: Instant,
 }
@@ -102,7 +105,7 @@ impl Game {
     pub(crate) fn camera(&self) -> Option<(Settings, Option<[f32; 3]>)> {
         let session = self.session.lock().ok()?;
         let mut settings = session.settings;
-        if session.active {
+        if ACTIVE_SCENE.load(Ordering::Acquire) != 0 {
             settings.vertical_fov = photo_lens::fov();
         }
         Some((settings, session.origin))
@@ -124,21 +127,69 @@ impl Game {
             unsafe { refresh(model as _) };
         }
     }
+
+    fn leave_photo(&self, owner: usize) {
+        let Ok(mut session) = self.session.lock() else {
+            return;
+        };
+        if ACTIVE_SCENE.load(Ordering::Acquire) != owner {
+            return;
+        }
+        ACTIVE_SCENE.store(0, Ordering::Release);
+        session.hide_frame();
+        display::set_eyes(None);
+        let mut menu = std::mem::take(&mut session.menu);
+        session.origin = None;
+        drop(session);
+        // When the scene was replaced, even reading the old menu handles is
+        // unsafe. The old roots belong to the outgoing scene.
+        if self.scene() == Some(owner) {
+            menu.exit(self.base, owner);
+            self.change_body(owner, false);
+        } else {
+            OWNER.store(0, Ordering::Release);
+        }
+        photo_capture::exit();
+    }
+}
+
+fn lost_owner(owner: usize, current: Option<usize>) -> Option<usize> {
+    (owner != 0 && current != Some(owner)).then_some(owner)
+}
+
+pub(crate) fn check_owner() {
+    let owner = ACTIVE_SCENE.load(Ordering::Acquire);
+    if owner != 0
+        && let Some(game) = game()
+        && !game.photo_active(owner, true)
+    {
+        game.leave_photo(owner);
+    }
 }
 
 impl Session {
+    fn update_eyes(&mut self) {
+        if self.origin.is_none()
+            && let Some((origin, eyes)) = openvr_frame::photo_eyes()
+        {
+            self.origin = Some(origin);
+            display::set_eyes(Some(eyes));
+        }
+    }
+
     fn update_frame(&mut self, ui: *mut c_void) {
-        let Some(origin) = self.origin else {
+        if self.origin.is_none() {
             return;
-        };
+        }
         let visible =
             self.settings.options.show_frame && byte(ui as usize + MENU_HIDDEN) == Some(0);
         let angles = (photo_lens::fov(), photo_lens::roll());
         if visible && self.frame_angles != Some(angles) {
-            if unsafe {
-                openvr_frame::show_frame(&origin, angles.0, self.settings.size.aspect(), angles.1)
-            } == 0
-            {
+            if display::set_frame(Some(Frame {
+                aspect: self.settings.size.aspect(),
+                fov: angles.0,
+                roll: angles.1,
+            })) {
                 self.frame_angles = Some(angles);
             }
         } else if !visible && self.frame_angles.is_some() {
@@ -147,7 +198,7 @@ impl Session {
     }
 
     fn hide_frame(&mut self) {
-        if matches!(openvr_frame::hide_frame(), 0 | 11) {
+        if display::set_frame(None) {
             self.frame_angles = None;
         }
     }
@@ -175,6 +226,12 @@ unsafe extern "system" fn select_model(model: *mut c_void) -> i32 {
 
 unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
     let original: Change = unsafe { std::mem::transmute(ORIGINAL_STATE.load(Ordering::Acquire)) };
+    let opening_view = GAME.get().and_then(|game| {
+        let scene = game.current_scene(ui)?;
+        (next == 1 && integer(ui as usize + STATE) == Some(2))
+            .then(|| photo_menu::camera_pose(game.base, scene))
+            .flatten()
+    });
     unsafe { original(ui, next) };
     let Some(game) = GAME.get() else {
         return;
@@ -186,36 +243,30 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
         return;
     }
     let active = matches!(next, 1 | 2);
-    game.change_body(scene, active);
+    let owner = ACTIVE_SCENE.load(Ordering::Acquire);
+    if let Some(old) = lost_owner(owner, active.then_some(scene)) {
+        game.leave_photo(old);
+    }
+    if !active {
+        return;
+    }
+    game.change_body(scene, true);
     let Ok(mut session) = game.session.lock() else {
         return;
     };
-    if active {
-        if !session.active {
-            let _ = session.settings.reload_photo_defaults(&game.config);
-            // The original transition has initialized the native editor.
-            unsafe {
-                photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov)
-            };
-        }
-        if session.origin.is_none() {
-            let mut origin = [0.0; 3];
-            if matches!(unsafe { openvr_frame::photo_eye(&mut origin) }, 0 | 1) {
-                session.origin = Some(origin);
-            }
-        }
-        session.update_frame(ui);
-    } else {
-        session.hide_frame();
-        session.origin = None;
+    if ACTIVE_SCENE.load(Ordering::Acquire) == 0 {
+        let _ = session.settings.reload_photo_defaults(&game.config);
+        // The original transition has initialized the native editor.
+        unsafe { photo_lens::start_session(game.base, ui as usize, session.settings.vertical_fov) };
+        ACTIVE_SCENE.store(scene, Ordering::Release);
     }
-    session.active = active;
+    session.update_eyes();
+    session
+        .menu
+        .change_mode(game.base, scene, next == 1, opening_view);
+    session.update_frame(ui);
     drop(session);
-    if active {
-        photo_capture::prepare(false);
-    } else {
-        photo_capture::exit();
-    }
+    photo_capture::prepare(false);
 }
 
 unsafe extern "system" fn reset_photo(ui: *mut c_void) {
@@ -235,18 +286,32 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
     let Some(game) = GAME.get() else {
         return;
     };
-    if game.current_scene(ui).is_none() {
+    let Some(scene) = game.current_scene(ui) else {
         return;
-    }
+    };
     photo_capture::prepare(true);
-    if matches!(integer(ui as usize + STATE), Some(1 | 2)) {
+    let photo_state = integer(ui as usize + STATE);
+    let active =
+        ACTIVE_SCENE.load(Ordering::Acquire) == scene && matches!(photo_state, Some(1 | 2));
+    if active {
         photo_capture::prepare(false);
+        photo_capture::preview_tick(game, scene, ui as usize);
     }
     let now = Instant::now();
     let Ok(mut session) = game.session.lock() else {
         return;
     };
-    session.update_frame(ui);
+    if active {
+        session.update_eyes();
+        session.update_frame(ui);
+        let editing = photo_state == Some(1);
+        session.menu.update(
+            game.base,
+            scene,
+            editing,
+            editing && game.menu_visible(ui as usize),
+        );
+    }
     let install = session.settings.enable_photo_shortcut
         && session.shortcut_status == 0
         && now >= session.shortcut_retry;
@@ -286,9 +351,9 @@ pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::R
         config,
         session: Mutex::new(Session {
             settings,
-            active: false,
             origin: None,
             frame_angles: None,
+            menu: photo_menu::Follow::default(),
             shortcut_status: 0,
             shortcut_retry: Instant::now(),
         }),
@@ -327,6 +392,14 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn verifies_the_owner_even_when_the_stock_exit_notification_is_missing() {
+        assert_eq!(lost_owner(0, Some(42)), None);
+        assert_eq!(lost_owner(42, Some(42)), None);
+        assert_eq!(lost_owner(42, None), Some(42));
+        assert_eq!(lost_owner(42, Some(43)), Some(42));
+    }
+
+    #[test]
     #[ignore = "requires the installed, supported copy of the game"]
     fn registers_ui_and_body_hooks_in_an_offline_game_image() {
         use std::os::windows::ffi::OsStrExt;
@@ -350,6 +423,7 @@ mod tests {
         let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/photo_settings.json");
         let settings = Settings::load(&config, &executable, None).unwrap();
         unsafe { install(image as usize, config.clone(), settings) }.unwrap();
+        unsafe { crate::display::install(image as usize) }.unwrap();
         assert_ne!(ORIGINAL_STATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_UPDATE.load(Ordering::Acquire), 0);
         assert_ne!(ORIGINAL_RESET.load(Ordering::Acquire), 0);

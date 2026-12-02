@@ -6,8 +6,14 @@ pub(super) const SHOT_TIMEOUT: Duration = Duration::from_secs(8);
 pub(super) struct DispatchTicket {
     expires_at: Instant,
     submitted: Option<u64>,
-    early: Vec<u64>,
+    early: Vec<EarlyDispatch>,
     claimed: bool,
+    preview_submitting: bool,
+}
+
+struct EarlyDispatch {
+    command: u64,
+    returned: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +70,87 @@ impl<D, E> Default for ShotLifecycle<D, E> {
 }
 
 impl<D: Copy, E> ShotLifecycle<D, E> {
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(crate) fn readback_is_safe(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|shot| matches!(shot.render, Render::Reserved | Render::Complete(_)))
+    }
+
+    pub(crate) fn cancel_unsubmitted(&mut self) -> bool {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|shot| matches!(shot.render, Render::Reserved))
+        {
+            self.active = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn finish_submission(&mut self) {
+        if let Some(shot) = self.active.as_mut()
+            && matches!(&shot.render, Render::Queued { ticket, .. } if ticket.submitted.is_none())
+        {
+            shot.render = Render::Complete(false);
+        }
+    }
+
+    pub(crate) fn awaiting_uncorrected_dispatch(&self) -> bool {
+        self.active.as_ref().is_some_and(|shot| {
+            matches!(&shot.render, Render::Queued { ticket, .. } if ticket.submitted.is_some() || ticket.preview_submitting)
+        })
+    }
+
+    pub(crate) fn track_preview_submission(&mut self, id: ShotId) {
+        if let Some(shot) = self.active.as_mut().filter(|shot| shot.id == id)
+            && let Render::Queued { ticket, .. } = &mut shot.render
+        {
+            ticket.preview_submitting = true;
+        }
+    }
+
+    pub(crate) fn begin_uncorrected_dispatch(&mut self, command: u64) -> Option<ShotId> {
+        let shot = self.active.as_mut()?;
+        if !matches!(&shot.render, Render::Queued { ticket, .. } if ticket.submitted == Some(command))
+        {
+            return None;
+        }
+        shot.render = Render::Drawing;
+        Some(shot.id)
+    }
+
+    pub(crate) fn observe_early_dispatch(&mut self, command: u64) -> Option<ShotId> {
+        let shot = self.active.as_mut()?;
+        let Render::Queued { ticket, .. } = &mut shot.render else {
+            return None;
+        };
+        if !ticket.preview_submitting || ticket.submitted.is_some() {
+            return None;
+        }
+        ticket.observe_early(command);
+        Some(shot.id)
+    }
+
+    pub(crate) fn finish_early_dispatch(&mut self, id: ShotId, command: u64) {
+        if let Some(shot) = self.active.as_mut().filter(|shot| shot.id == id)
+            && let Render::Queued { ticket, .. } = &mut shot.render
+            && let Some(early) = ticket
+                .early
+                .iter_mut()
+                .find(|early| early.command == command)
+        {
+            early.returned = true;
+            if ticket.submitted == Some(command) {
+                shot.render = Render::Complete(false);
+            }
+        }
+    }
+
     pub(crate) fn reserve(
         &mut self,
         scene: usize,
@@ -122,6 +209,18 @@ impl<D: Copy, E> ShotLifecycle<D, E> {
             && context == *expected
         {
             ticket.submit(now, command);
+            ticket.preview_submitting = false;
+            // After receiving the exact native ticket, only that ticket's
+            // early dispatch could settle the target's ownership.
+            ticket.early.retain(|entry| entry.command == command);
+            if ticket.submitted == Some(command)
+                && ticket
+                    .early
+                    .iter()
+                    .any(|early| early.command == command && early.returned)
+            {
+                shot.render = Render::Complete(false);
+            }
         }
     }
 
@@ -210,6 +309,7 @@ impl DispatchTicket {
             submitted: None,
             early: Vec::new(),
             claimed: false,
+            preview_submitting: false,
         }
     }
 
@@ -222,12 +322,15 @@ impl DispatchTicket {
     }
 
     pub fn submit(&mut self, now: Instant, ticket: u64) {
-        if !self.can_match(now) || ticket & 0x8000_0000 != 0 {
+        if ticket & 0x8000_0000 != 0 {
             return;
         }
-        if self.submitted.is_some() || self.early.contains(&ticket) {
+        if self.submitted.is_some() {
             self.claimed = true;
             return;
+        }
+        if self.early.iter().any(|early| early.command == ticket) || now >= self.expires_at {
+            self.claimed = true;
         }
         self.submitted = Some(ticket);
     }
@@ -238,11 +341,7 @@ impl DispatchTicket {
         }
         match self.submitted {
             None => {
-                if self.early.len() >= 64 {
-                    self.claimed = true;
-                } else if !self.early.contains(&ticket) {
-                    self.early.push(ticket);
-                }
+                self.observe_early(ticket);
                 false
             }
             Some(submitted) if submitted == ticket && !restore_pending => {
@@ -251,5 +350,20 @@ impl DispatchTicket {
             }
             Some(_) => false,
         }
+    }
+
+    fn observe_early(&mut self, command: u64) -> bool {
+        if self.early.iter().any(|early| early.command == command) {
+            return true;
+        }
+        if !self.preview_submitting && self.early.len() >= 64 {
+            self.claimed = true;
+            return false;
+        }
+        self.early.push(EarlyDispatch {
+            command,
+            returned: false,
+        });
+        true
     }
 }
