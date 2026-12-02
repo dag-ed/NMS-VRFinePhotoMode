@@ -10,10 +10,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{BUILD_187408, image};
-use crate::{assets::game_assets, settings::Size};
+use crate::{
+    assets::{game_assets, verify_stock_renderer},
+    settings::Size,
+};
 
 const FILE: &str = "build-compatibility.json";
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const MAX_IMAGE: u64 = 256 * 1024 * 1024;
 pub(super) const REFERENCE_LAYOUT: [u8; 32] = [
     0xb4, 0x21, 0x08, 0x71, 0x43, 0xf2, 0xbe, 0x22, 0x0c, 0xbd, 0x87, 0x36, 0xa6, 0x7b, 0xdf, 0x64,
@@ -34,6 +37,7 @@ struct Report {
     game_sha256: [u8; 32],
     reference_layout_sha256: [u8; 32],
     banks: [Bank; 4],
+    stock_renderer_current: Option<bool>,
     outcome: Outcome,
 }
 
@@ -129,12 +133,25 @@ pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Deci
     let mut file = File::open(executable)?;
     let sha = digest(&mut file)?;
     if sha == BUILD_187408 {
-        return Ok(Decision::Ready);
+        return Ok(if verify_stock_renderer(&banks(executable)?).is_ok() {
+            Decision::Ready
+        } else {
+            Decision::Rejected
+        });
     }
     let Some(report) = Report::read(package).filter(|report| report.applies_to(sha)) else {
         return Ok(Decision::Analyze);
     };
     if !bank_snapshot(executable).is_ok_and(|current| current == report.banks) {
+        return Ok(Decision::Analyze);
+    }
+    let previous = match &report.outcome {
+        Outcome::Compatible => Some(true),
+        Outcome::Unsupported(_) => report.stock_renderer_current,
+    };
+    if let Some(previous) = previous
+        && verify_stock_renderer(&banks(executable)?).is_ok() != previous
+    {
         return Ok(Decision::Analyze);
     }
     Ok(match report.outcome {
@@ -158,20 +175,26 @@ pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io:
         .share_mode(0)
         .open(package.join("build-compatibility.lock"))?;
     let sources = bank_snapshot(executable)?;
+    let mut stock_renderer_current = None;
     let outcome = if !matches_layout(file, sha)? {
         Outcome::Unsupported(
             "The game's loaded code, data or relative addresses changed. Update VR Photo Mode."
                 .into(),
         )
     } else {
-        match game_assets(&banks(executable)?, Size::BASE_THUMBNAIL) {
-            Ok(_) => Outcome::Compatible,
+        let root = banks(executable)?;
+        match game_assets(&root, Size::BASE_THUMBNAIL) {
+            Ok(_) => {
+                stock_renderer_current = Some(true);
+                Outcome::Compatible
+            }
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::InvalidData | io::ErrorKind::NotFound
                 ) =>
             {
+                stock_renderer_current = Some(verify_stock_renderer(&root).is_ok());
                 Outcome::Unsupported(format!("The game's photo assets changed: {error}"))
             }
             Err(error) => return Err(error),
@@ -187,6 +210,7 @@ pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io:
         game_sha256: sha,
         reference_layout_sha256: REFERENCE_LAYOUT,
         banks: sources,
+        stock_renderer_current,
         outcome,
     };
     report.publish(package)?;
@@ -210,6 +234,7 @@ mod tests {
                 length: 0,
                 modified: SystemTime::UNIX_EPOCH,
             }),
+            stock_renderer_current: Some(true),
             outcome: Outcome::Compatible,
         };
         assert!(report.applies_to([9; 32]));

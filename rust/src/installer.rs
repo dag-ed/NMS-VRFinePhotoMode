@@ -988,7 +988,7 @@ mod tests {
     #[ignore = "requires copied game executables and stock banks"]
     fn launch_suspends_then_restores_assets_after_offline_analysis() -> io::Result<()> {
         use game_build::Decision;
-        use std::io::Seek;
+        use std::io::{Read, Seek};
 
         struct Fixture(PathBuf);
         impl Drop for Fixture {
@@ -1044,7 +1044,7 @@ mod tests {
             },
         )?;
 
-        fs::copy(changed_file, &game)?;
+        fs::copy(&changed_file, &game)?;
         assert_eq!(
             prepare_launch(&game, load_method, false)?,
             Decision::Analyze
@@ -1059,6 +1059,65 @@ mod tests {
 
         let pipeline_bank = banks.join("NMSARC.pipelines.pak");
         let bank_backup = banks.join("pipeline-reference.pak");
+        // Copy before editing: the untouched banks can be hard-linked to Steam.
+        fs::rename(&pipeline_bank, &bank_backup)?;
+        fs::copy(&bank_backup, &pipeline_bank)?;
+        let original = fs::metadata(&pipeline_bank)?;
+        let mut changed = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipeline_bank)?;
+        let mut header = [0u8; 5];
+        changed.read_exact(&mut header)?;
+        changed.rewind()?;
+        changed.write_all(b"wrong")?;
+        changed.set_modified(original.modified()?)?;
+        drop(changed);
+        assert_eq!(fs::metadata(&pipeline_bank)?.len(), original.len());
+        assert_eq!(
+            fs::metadata(&pipeline_bank)?.modified()?,
+            original.modified()?
+        );
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert!(!active.exists());
+        assert_eq!(
+            analyze_installed_build(&package).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Rejected
+        );
+
+        fs::copy(&baseline, &game)?;
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Rejected
+        );
+        assert!(!active.exists());
+
+        let mut repaired = OpenOptions::new().write(true).open(&pipeline_bank)?;
+        repaired.write_all(&header)?;
+        repaired.set_modified(original.modified()?)?;
+        drop(repaired);
+        assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
+        assert!(active.join("renderer.bin").is_file());
+        assert!(!inactive.exists());
+
+        fs::copy(changed_file, &game)?;
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert!(!active.exists());
+        analyze_installed_build(&package)?;
+        assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
+        fs::remove_file(&pipeline_bank)?;
+        fs::rename(&bank_backup, &pipeline_bank)?;
+
         fs::rename(&pipeline_bank, &bank_backup)?;
         fs::write(&pipeline_bank, [0u8; 48])?;
         assert_eq!(

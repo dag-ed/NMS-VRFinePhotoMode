@@ -92,6 +92,27 @@ pub fn game_assets(banks: &Path, size: Size) -> io::Result<Vec<Asset>> {
     Ok(assets)
 }
 
+pub(crate) fn verify_stock_renderer(banks: &Path) -> io::Result<()> {
+    let mut pipelines = archive::Archive::open(&banks.join("NMSARC.pipelines.pak"))?;
+    let mut shaders = archive::Archive::open(&banks.join("NMSARC.Shaders.pak"))?;
+    for (path, expected) in STOCK.into_iter().chain([(DESKTOP_PIPELINE, DESKTOP_HASH)]) {
+        let bank = if matches!(path, STOCK_PIPELINE | DESKTOP_PIPELINE) {
+            &mut pipelines
+        } else {
+            &mut shaders
+        };
+        verify_stock_asset(path, expected, &bank.read(path)?)?;
+    }
+    Ok(())
+}
+
+fn verify_stock_asset(path: &str, expected: &str, bytes: &[u8]) -> io::Result<()> {
+    if format!("{:x}", Sha256::digest(bytes)) != expected {
+        return Err(invalid(format!("Unexpected stock asset: {path}")));
+    }
+    Ok(())
+}
+
 fn build_renderer(
     size: Size,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
@@ -105,16 +126,12 @@ fn build_renderer(
     };
     for (path, expected) in STOCK {
         let bytes = read(path)?;
-        if format!("{:x}", Sha256::digest(&bytes)) != expected {
-            return Err(invalid(format!("Unexpected stock asset: {path}")));
-        }
+        verify_stock_asset(path, expected, &bytes)?;
         match path {
             STOCK_PIPELINE => {
                 let stock = pipeline::stock_photo(&bytes)?;
                 let desktop = read(DESKTOP_PIPELINE)?;
-                if format!("{:x}", Sha256::digest(&desktop)) != DESKTOP_HASH {
-                    return Err(invalid("Unexpected desktop photo pipeline"));
-                }
+                verify_stock_asset(DESKTOP_PIPELINE, DESKTOP_HASH, &desktop)?;
                 let template = pipeline::optical_template(&stock, &desktop)?;
                 add(PHOTO_RESOURCE, sized_photo(&template, size)?);
                 add(PREVIEW_RESOURCE, sized_preview(&template, size)?);
