@@ -911,6 +911,8 @@ mod tests {
             fs::write(binaries.join("NMS.exe"), b"game image fixture")?;
             fs::write(banks.join("NMSARC.pipelines.pak"), b"original pipeline")?;
             fs::write(renderer.join("pipeline.bin"), b"original renderer")?;
+            fs::write(assets.join("glyphs.bin"), b"original glyphs")?;
+            fs::write(&dimensions, b"1920x1080")?;
             fs::write(package.join(CONFIG), b"saved settings")?;
             fs::write(&receipt, b"original receipt")?;
             fs::write(&module, b"original module")?;
@@ -930,11 +932,15 @@ mod tests {
                 transaction.staged(0).join("pipeline.bin"),
                 b"staged renderer",
             )?;
-            for index in 1..transaction.targets.len() {
+            fs::create_dir(transaction.staged(1))?;
+            fs::write(transaction.staged(1).join("glyphs.bin"), b"staged glyphs")?;
+            for index in 2..transaction.targets.len() {
                 fs::write(transaction.staged(index), b"staged replacement")?;
             }
             transaction.mark(READY)?;
-            transaction.swap(0)?;
+            for index in 0..transaction.targets.len() {
+                transaction.swap(index)?;
+            }
             // A Steam update left the stock archive unavailable.
             fs::remove_file(banks.join("NMSARC.pipelines.pak"))?;
 
@@ -946,6 +952,8 @@ mod tests {
                 fs::read(renderer.join("pipeline.bin"))?,
                 b"original renderer"
             );
+            assert_eq!(fs::read(assets.join("glyphs.bin"))?, b"original glyphs");
+            assert_eq!(fs::read(&dimensions)?, b"1920x1080");
             assert_eq!(fs::read(package.join(CONFIG))?, b"saved settings");
             assert_eq!(fs::read(&receipt)?, b"original receipt");
             assert_eq!(fs::read(&module)?, b"original module");
