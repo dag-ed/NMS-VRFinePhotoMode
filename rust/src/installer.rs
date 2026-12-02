@@ -425,15 +425,14 @@ pub fn install(folder: &Path) -> io::Result<()> {
         journal: &journal,
         targets: &targets,
     };
-    // Reuse the locked image handle for compatibility verification, including the
-    // first installation. No game image is changed by the analysis.
-    game_build::analyze(&executable, &package, &mut game_image)?;
     let dll = recover_and_read_module(
         &package,
         &transaction,
         || recover_resize(&package, &active),
         load_method,
     )?;
+    // An incompatible update must not leave an interrupted setup half installed.
+    game_build::analyze(&executable, &package, &mut game_image)?;
 
     let receipt = match fs::read(&receipt_path) {
         Ok(bytes) => Some(serde_json::from_slice::<Receipt>(&bytes).map_err(io::Error::other)?),
@@ -874,6 +873,86 @@ mod tests {
         assert_eq!(receipt?, b"existing receipt");
         assert!(removed_journal);
         Ok(())
+    }
+
+    #[test]
+    fn setup_restores_interrupted_install_before_rejecting_changed_game_assets() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "nmsvr-setup-incompatible-assets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos(),
+        ));
+        fs::create_dir(&root)?;
+        for inactive in [false, true] {
+            let load_method = LoadMethod::BUILD;
+            let game = root.join(if inactive { "inactive" } else { "active" });
+            let binaries = game.join("Binaries");
+            let package = binaries.join(PACKAGE);
+            let mods = game.join("GAMEDATA/MODS");
+            let banks = game.join("GAMEDATA/PCBANKS");
+            let renderer = if inactive {
+                package.join(SUSPENDED_RENDERER)
+            } else {
+                mods.join(PACKAGE)
+            };
+            let assets = package.join("vr_photo/assets");
+            let dimensions = package.join(DIMENSIONS);
+            let receipt = package.join(RECEIPT);
+            let module = load_method.module_path(&binaries);
+            let other_mod = mods.join("OtherMod");
+            fs::create_dir_all(&renderer)?;
+            fs::create_dir_all(&assets)?;
+            fs::create_dir_all(&other_mod)?;
+            fs::create_dir_all(&banks)?;
+            fs::create_dir_all(module.parent().unwrap())?;
+            fs::write(binaries.join("NMS.exe"), b"game image fixture")?;
+            fs::write(banks.join("NMSARC.pipelines.pak"), b"original pipeline")?;
+            fs::write(renderer.join("pipeline.bin"), b"original renderer")?;
+            fs::write(package.join(CONFIG), b"saved settings")?;
+            fs::write(&receipt, b"original receipt")?;
+            fs::write(&module, b"original module")?;
+            fs::write(other_mod.join("asset.bin"), b"unrelated mod")?;
+            let (payload, checksum) = load_method.payload();
+            fs::write(package.join(payload), b"MZreplacement module")?;
+            fs::write(package.join(checksum), sha256(b"MZreplacement module"))?;
+            let journal = package.join(load_method.journal(inactive));
+            let transaction = Transaction {
+                journal: &journal,
+                targets: &[&renderer, &assets, &dimensions, &module, &receipt],
+            };
+            fs::create_dir(&journal)?;
+            transaction.mark(OWNED)?;
+            fs::create_dir(transaction.staged(0))?;
+            fs::write(
+                transaction.staged(0).join("pipeline.bin"),
+                b"staged renderer",
+            )?;
+            for index in 1..transaction.targets.len() {
+                fs::write(transaction.staged(index), b"staged replacement")?;
+            }
+            transaction.mark(READY)?;
+            transaction.swap(0)?;
+            // A Steam update left the stock archive unavailable.
+            fs::remove_file(banks.join("NMSARC.pipelines.pak"))?;
+
+            assert_eq!(
+                install(&package).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            assert_eq!(
+                fs::read(renderer.join("pipeline.bin"))?,
+                b"original renderer"
+            );
+            assert_eq!(fs::read(package.join(CONFIG))?, b"saved settings");
+            assert_eq!(fs::read(&receipt)?, b"original receipt");
+            assert_eq!(fs::read(&module)?, b"original module");
+            assert_eq!(fs::read(other_mod.join("asset.bin"))?, b"unrelated mod");
+            assert!(!journal.try_exists()?);
+        }
+        fs::remove_dir_all(root)
     }
 
     #[test]
