@@ -39,6 +39,7 @@ struct Session {
     origin: Option<[f32; 3]>,
     frame_angles: Option<(f32, f32)>,
     menu: photo_menu::Follow,
+    wrist: photo_menu::WristMenu,
     shortcut_status: i32,
     shortcut_retry: Instant,
 }
@@ -139,12 +140,14 @@ impl Game {
         session.hide_frame();
         display::set_eyes(None);
         let mut menu = std::mem::take(&mut session.menu);
+        let mut wrist = std::mem::take(&mut session.wrist);
         session.origin = None;
         drop(session);
         // When the scene was replaced, even reading the old menu handles is
         // unsafe. The old roots belong to the outgoing scene.
         if self.scene() == Some(owner) {
             menu.exit(self.base, owner);
+            wrist.restore(self.base, owner);
             self.change_body(owner, false);
         } else {
             OWNER.store(0, Ordering::Release);
@@ -267,6 +270,7 @@ unsafe extern "system" fn change_state(ui: *mut c_void, next: i32) {
         };
         ACTIVE_SCENE.store(scene, Ordering::Release);
     }
+    session.wrist.hide(game.base, scene);
     session.update_eyes();
     session
         .menu
@@ -302,13 +306,13 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
         ACTIVE_SCENE.load(Ordering::Acquire) == scene && matches!(photo_state, Some(1 | 2));
     if active {
         photo_capture::prepare(false);
-        photo_capture::preview_tick(game, scene, ui as usize);
     }
     let now = Instant::now();
     let Ok(mut session) = game.session.lock() else {
         return;
     };
     if active {
+        session.wrist.hide(game.base, scene);
         session.update_eyes();
         session.update_frame(ui);
         let editing = photo_state == Some(1);
@@ -328,6 +332,9 @@ unsafe extern "system" fn update(ui: *mut c_void, elapsed: f32) {
     let status = session.shortcut_status;
     let binding = session.settings.photo_shortcut_binding;
     drop(session);
+    if active {
+        photo_capture::preview_tick(game, scene, ui as usize);
+    }
     let status = if install {
         let status = openvr_input::install_photo_button(binding);
         if let Ok(mut session) = game.session.lock() {
@@ -361,6 +368,7 @@ pub unsafe fn install(base: usize, config: PathBuf, settings: Settings) -> io::R
             origin: None,
             frame_angles: None,
             menu: photo_menu::Follow::default(),
+            wrist: photo_menu::WristMenu::default(),
             shortcut_status: 0,
             shortcut_retry: Instant::now(),
         }),

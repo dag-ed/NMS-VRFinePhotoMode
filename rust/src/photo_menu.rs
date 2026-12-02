@@ -3,8 +3,9 @@ use crate::{
     game_build::edition_187408::{
         capture::{PHOTO_CAMERA_NODE, TRANSFORM},
         photo_ui::{
-            HUD_PANEL_SIZE, HUD_ROOT_NODE, LOCAL_POSES, NODE_GENERATIONS, NODE_GRAPH,
-            NODE_LINK_SIZE, NODE_LINKS, NODE_SLOTS, PARENT_LINK, SET_LOCAL_POSE, VR_HUD,
+            HUD_PANEL_SIZE, HUD_PROJECTOR_NODE, HUD_ROOT_NODE, LOCAL_POSES, NODE_FLAGS,
+            NODE_GENERATIONS, NODE_GRAPH, NODE_LINK_SIZE, NODE_LINKS, NODE_SLOTS, PARENT_LINK,
+            QUICK_MENU_PANEL, SET_LOCAL_POSE, SET_NODE_VISIBLE, VR_HUD,
         },
     },
     memory,
@@ -51,6 +52,61 @@ struct Panel {
     stock_local: Pose,
     anchor: MenuAnchor,
     written: Option<Pose>,
+}
+
+#[derive(Default)]
+pub(crate) struct WristMenu {
+    hidden: Option<u32>,
+}
+
+impl WristMenu {
+    fn hide_candidate(&mut self, current: Option<(u32, bool)>) -> Option<u32> {
+        let (node, visible) = current?;
+        if self.hidden != Some(node) {
+            self.hidden = None;
+        }
+        if !visible {
+            return None;
+        }
+        self.hidden = Some(node);
+        Some(node)
+    }
+
+    fn restore_candidate(&mut self, current: Option<(u32, bool)>) -> Option<u32> {
+        self.hidden
+            .take()
+            .filter(|node| current == Some((*node, false)))
+    }
+
+    pub(crate) fn hide(&mut self, base: usize, scene: usize) {
+        if let Some(node) = self.hide_candidate(wrist_projector(base, scene)) {
+            set_node_visible(base, node, false);
+        }
+    }
+
+    pub(crate) fn restore(&mut self, base: usize, scene: usize) {
+        if let Some(node) = self.restore_candidate(wrist_projector(base, scene)) {
+            set_node_visible(base, node, true);
+        }
+    }
+}
+
+fn wrist_projector(base: usize, scene: usize) -> Option<(u32, bool)> {
+    // The quick-menu page and its in-world projector have distinct nodes.
+    let address = scene + VR_HUD + QUICK_MENU_PANEL * HUD_PANEL_SIZE + HUD_PROJECTOR_NODE;
+    let node = node_at(address)?;
+    let (graph, slot) = node_slot(base, node)?;
+    let flags = pointer(graph + NODE_FLAGS)?;
+    let flag = memory::read::<1>((flags + slot) as *const u8).ok()?[0];
+    Some((node, flag & 1 != 0))
+}
+
+fn set_node_visible(base: usize, node: u32, visible: bool) {
+    type SetVisible = unsafe extern "system" fn(u32, u8);
+    // The UI thread uses the stock setter, which validates the node generation
+    // and updates the visibility bit without overwriting other flags.
+    let set: SetVisible = unsafe { std::mem::transmute(base + SET_NODE_VISIBLE) };
+    unsafe { set(node, visible.into()) };
 }
 
 type GetPose = unsafe extern "system" fn(u32, *mut Pose);
@@ -163,6 +219,26 @@ pub(crate) fn camera_pose(base: usize, scene: usize) -> Option<Pose> {
         .filter(|pose| camera_basis(*pose))
 }
 
+#[cfg(test)]
+mod wrist_tests {
+    use super::*;
+
+    #[test]
+    fn hides_and_restores_only_the_same_live_wrist_projector() {
+        let mut wrist = WristMenu::default();
+        assert_eq!(wrist.hide_candidate(Some((7, true))), Some(7));
+        assert_eq!(wrist.hide_candidate(Some((7, false))), None);
+        assert_eq!(wrist.restore_candidate(Some((7, false))), Some(7));
+        // A naturally hidden projector must remain hidden.
+        assert_eq!(wrist.hide_candidate(Some((7, false))), None);
+        assert_eq!(wrist.restore_candidate(Some((7, false))), None);
+        assert_eq!(wrist.hide_candidate(Some((8, true))), Some(8));
+        assert_eq!(wrist.restore_candidate(Some((9, false))), None);
+        assert_eq!(wrist.hide_candidate(Some((10, true))), Some(10));
+        assert_eq!(wrist.restore_candidate(None), None);
+    }
+}
+
 fn menu_node(scene: usize, index: usize) -> Option<u32> {
     node_at(scene + VR_HUD + index * HUD_PANEL_SIZE + HUD_ROOT_NODE)
 }
@@ -180,7 +256,7 @@ fn pointer(address: usize) -> Option<usize> {
     (pointer != 0).then_some(pointer)
 }
 
-fn local_node_pose(base: usize, node: u32) -> Option<(Pose, Option<u32>)> {
+fn node_slot(base: usize, node: u32) -> Option<(usize, usize)> {
     let graph = pointer(base + NODE_GRAPH)?;
     let index = (node & 0x7ffff) as usize;
     let generations = pointer(graph + NODE_GENERATIONS)?;
@@ -190,7 +266,11 @@ fn local_node_pose(base: usize, node: u32) -> Option<(Pose, Option<u32>)> {
     }
     let slots = pointer(graph + NODE_SLOTS)?;
     let slot = i32::from_le_bytes(memory::read((slots + index * 4) as *const u8).ok()?);
-    let slot = usize::try_from(slot).ok()?;
+    Some((graph, usize::try_from(slot).ok()?))
+}
+
+fn local_node_pose(base: usize, node: u32) -> Option<(Pose, Option<u32>)> {
+    let (graph, slot) = node_slot(base, node)?;
     let locals = pointer(graph + LOCAL_POSES)?;
     let bytes = memory::read::<64>((locals + slot * 64) as *const u8).ok()?;
     let mut lanes = bytes
