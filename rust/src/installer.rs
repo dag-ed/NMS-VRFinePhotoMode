@@ -1013,7 +1013,7 @@ mod tests {
         let changed_file = PathBuf::from(std::env::var_os("NMSVR_TEST_COMPATIBLE_EXE").unwrap());
         let baseline = PathBuf::from(std::env::var_os("NMSVR_TEST_EXE").unwrap());
         fs::create_dir_all(&banks)?;
-        for name in ["pipelines", "Shaders", "TexUI", "fonts"] {
+        for name in ["Shaders", "TexUI", "fonts"] {
             let name = format!("NMSARC.{name}.pak");
             let source = stock_banks.join(&name);
             let target = banks.join(name);
@@ -1021,6 +1021,11 @@ mod tests {
                 fs::copy(source, target)?;
             }
         }
+        let pipeline_bank = banks.join("NMSARC.pipelines.pak");
+        let stock_pipeline_offset = crate::assets::test_pipeline_archive(
+            &stock_banks.join("NMSARC.pipelines.pak"),
+            &pipeline_bank,
+        )?;
         fs::create_dir_all(&active)?;
         let other = root.join("GAMEDATA/MODS/Independent");
         fs::create_dir(&other)?;
@@ -1057,26 +1062,29 @@ mod tests {
         assert!(active.join("renderer.bin").is_file());
         assert!(!inactive.exists());
 
-        let pipeline_bank = banks.join("NMSARC.pipelines.pak");
         let bank_backup = banks.join("pipeline-reference.pak");
-        // Copy before editing: the untouched banks can be hard-linked to Steam.
-        fs::rename(&pipeline_bank, &bank_backup)?;
-        fs::copy(&bank_backup, &pipeline_bank)?;
         let original = fs::metadata(&pipeline_bank)?;
         let mut changed = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&pipeline_bank)?;
-        let mut header = [0u8; 5];
-        changed.read_exact(&mut header)?;
-        changed.rewind()?;
-        changed.write_all(b"wrong")?;
+        let mut payload = [0u8; 1];
+        changed.seek(io::SeekFrom::Start(stock_pipeline_offset))?;
+        changed.read_exact(&mut payload)?;
+        changed.seek(io::SeekFrom::Start(stock_pipeline_offset))?;
+        changed.write_all(&[payload[0] ^ 1])?;
         changed.set_modified(original.modified()?)?;
         drop(changed);
         assert_eq!(fs::metadata(&pipeline_bank)?.len(), original.len());
         assert_eq!(
             fs::metadata(&pipeline_bank)?.modified()?,
             original.modified()?
+        );
+        assert!(
+            crate::assets::verify_stock_renderer(&banks)
+                .unwrap_err()
+                .to_string()
+                .contains("Unexpected stock asset")
         );
         assert_eq!(
             prepare_launch(&game, load_method, false)?,
@@ -1095,12 +1103,21 @@ mod tests {
         fs::copy(&baseline, &game)?;
         assert_eq!(
             prepare_launch(&game, load_method, false)?,
+            Decision::Analyze
+        );
+        assert_eq!(
+            analyze_installed_build(&package).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            prepare_launch(&game, load_method, false)?,
             Decision::Rejected
         );
         assert!(!active.exists());
 
         let mut repaired = OpenOptions::new().write(true).open(&pipeline_bank)?;
-        repaired.write_all(&header)?;
+        repaired.seek(io::SeekFrom::Start(stock_pipeline_offset))?;
+        repaired.write_all(&payload)?;
         repaired.set_modified(original.modified()?)?;
         drop(repaired);
         assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
@@ -1115,9 +1132,6 @@ mod tests {
         assert!(!active.exists());
         analyze_installed_build(&package)?;
         assert_eq!(prepare_launch(&game, load_method, false)?, Decision::Ready);
-        fs::remove_file(&pipeline_bank)?;
-        fs::rename(&bank_backup, &pipeline_bank)?;
-
         fs::rename(&pipeline_bank, &bank_backup)?;
         fs::write(&pipeline_bank, [0u8; 48])?;
         assert_eq!(
@@ -1194,9 +1208,19 @@ mod tests {
         fs::create_dir_all(renderer.join("PIPELINES"))?;
         let executable = binaries.join("NMS.exe");
         fs::copy(std::env::var_os("NMSVR_TEST_EXE").unwrap(), &executable)?;
-        let source = PathBuf::from(std::env::var_os("NMSVR_TEST_STAGE").unwrap())
-            .join("GAMEDATA/MODS")
-            .join(PACKAGE);
+        let stage = PathBuf::from(std::env::var_os("NMSVR_TEST_STAGE").unwrap());
+        let source = stage.join("GAMEDATA/MODS").join(PACKAGE);
+        let stock_banks = std::env::var_os("NMSVR_TEST_STOCK_BANKS")
+            .map_or_else(|| stage.join("GAMEDATA/PCBANKS"), PathBuf::from);
+        let banks = root.join("GAMEDATA/PCBANKS");
+        fs::create_dir_all(&banks)?;
+        for name in ["NMSARC.pipelines.pak", "NMSARC.Shaders.pak"] {
+            let source = stock_banks.join(name);
+            let target = banks.join(name);
+            if fs::hard_link(&source, &target).is_err() {
+                fs::copy(source, target)?;
+            }
+        }
         let stock = fs::read(source.join(STOCK_PIPELINE))?;
         fs::write(renderer.join(STOCK_PIPELINE), &stock)?;
         let template = fs::read(source.join(PHOTO_TEMPLATE))?;

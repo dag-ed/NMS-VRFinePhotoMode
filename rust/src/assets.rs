@@ -113,6 +113,33 @@ fn verify_stock_asset(path: &str, expected: &str, bytes: &[u8]) -> io::Result<()
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn test_pipeline_archive(source: &Path, destination: &Path) -> io::Result<u64> {
+    let mut original = archive::Archive::open(source)?;
+    let manifest = format!("{STOCK_PIPELINE}\r\n{DESKTOP_PIPELINE}");
+    let stock = original.read(STOCK_PIPELINE)?;
+    let desktop = original.read(DESKTOP_PIPELINE)?;
+    let entries = [manifest.as_bytes(), &stock, &desktop];
+    let data_offset = 48 + 32 * entries.len() as u64;
+    let mut pack = Vec::new();
+    pack.extend_from_slice(b"HGPAK\0\0\0");
+    for value in [2, entries.len() as u64, 0, 0, data_offset] {
+        pack.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut offset = data_offset;
+    for entry in entries {
+        pack.extend_from_slice(&[0; 16]);
+        pack.extend_from_slice(&offset.to_le_bytes());
+        pack.extend_from_slice(&(entry.len() as u64).to_le_bytes());
+        offset += entry.len() as u64;
+    }
+    for entry in entries {
+        pack.extend_from_slice(entry);
+    }
+    fs::write(destination, pack)?;
+    Ok(data_offset + manifest.len() as u64)
+}
+
 fn build_renderer(
     size: Size,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,

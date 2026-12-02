@@ -132,12 +132,9 @@ impl Report {
 pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Decision> {
     let mut file = File::open(executable)?;
     let sha = digest(&mut file)?;
-    if sha == BUILD_187408 {
-        return Ok(if verify_stock_renderer(&banks(executable)?).is_ok() {
-            Decision::Ready
-        } else {
-            Decision::Rejected
-        });
+    let known = sha == BUILD_187408;
+    if known && verify_stock_renderer(&banks(executable)?).is_ok() {
+        return Ok(Decision::Ready);
     }
     let Some(report) = Report::read(package).filter(|report| report.applies_to(sha)) else {
         return Ok(Decision::Analyze);
@@ -149,10 +146,12 @@ pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Deci
         Outcome::Compatible => Some(true),
         Outcome::Unsupported(_) => report.stock_renderer_current,
     };
-    if let Some(previous) = previous
-        && verify_stock_renderer(&banks(executable)?).is_ok() != previous
-    {
-        return Ok(Decision::Analyze);
+    if let Some(previous) = previous {
+        // The exact-build stock inputs were already found invalid above.
+        let current = !known && verify_stock_renderer(&banks(executable)?).is_ok();
+        if current != previous {
+            return Ok(Decision::Analyze);
+        }
     }
     Ok(match report.outcome {
         // The local cache cannot grant a different game layout native access.
@@ -165,7 +164,12 @@ pub(super) fn check_launch(executable: &Path, package: &Path) -> io::Result<Deci
 /// Only setup is allowed to prepare installed assets and modules afterward.
 pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io::Result<()> {
     let sha = digest(file)?;
-    if sha == BUILD_187408 {
+    let known = sha == BUILD_187408;
+    let root = banks(executable)?;
+    let known_stock_error = known
+        .then(|| verify_stock_renderer(&root))
+        .and_then(Result::err);
+    if known && known_stock_error.is_none() {
         return Ok(());
     }
     let _lock = OpenOptions::new()
@@ -176,13 +180,15 @@ pub(crate) fn analyze(executable: &Path, package: &Path, file: &mut File) -> io:
         .open(package.join("build-compatibility.lock"))?;
     let sources = bank_snapshot(executable)?;
     let mut stock_renderer_current = None;
-    let outcome = if !matches_layout(file, sha)? {
+    let outcome = if let Some(error) = known_stock_error {
+        stock_renderer_current = Some(false);
+        Outcome::Unsupported(format!("The game's photo assets changed: {error}"))
+    } else if !matches_layout(file, sha)? {
         Outcome::Unsupported(
             "The game's loaded code, data or relative addresses changed. Update VR Photo Mode."
                 .into(),
         )
     } else {
-        let root = banks(executable)?;
         match game_assets(&root, Size::BASE_THUMBNAIL) {
             Ok(_) => {
                 stock_renderer_current = Some(true);
