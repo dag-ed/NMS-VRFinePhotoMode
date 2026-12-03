@@ -62,6 +62,7 @@ pub(crate) mod photo_ui {
     pub(crate) const HUD_ROOT_NODE: usize = 0x1c;
     pub(crate) const QUICK_MENU_PANEL: usize = 6;
     pub(crate) const HUD_PROJECTOR_NODE: usize = 0x24;
+    pub(crate) const LEFT_WRIST_PROJECTOR_ROOT: usize = 0x4d2a0;
     pub(crate) const SET_LOCAL_POSE: usize = 0x18872e0;
     pub(crate) const SET_NODE_VISIBLE: usize = 0x1886450;
     pub(crate) const NODE_GRAPH: usize = 0x6f08f28;
