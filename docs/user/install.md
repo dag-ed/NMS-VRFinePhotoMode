@@ -1,5 +1,7 @@
 # No Man’s Sky VR Photo Mode の導入
 
+[English](install.en.md)
+
 Windows Steam版7.16（内部ビルド187408）に対応します。
 
 すでに導入済みの場合は、撮影設定のバックアップと復元を含む更新手順に従ってください。 [更新の手順](#更新)
