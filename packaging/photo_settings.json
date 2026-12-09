@@ -6,6 +6,7 @@
   "vertical_fov": 60,
   "show_frame": true,
   "include_glyphs": true,
+  "enable_photo_pause": true,
   "enable_vr_chest_armour": true,
   "enable_photo_shortcut": true
 }

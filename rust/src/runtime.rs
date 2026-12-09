@@ -68,10 +68,11 @@ pub(crate) fn install(game: &VerifiedGame, executable: &Path) {
         return;
     }
     let base = game.base();
-    if let Err(error) = unsafe { pause::install(base as *mut u8) } {
+    let (enable_photo_pause, config) = PhotoConfig::read_for_startup(&package.join(CONFIG));
+    if let Err(error) = unsafe { pause::install(base as *mut u8, enable_photo_pause) } {
         debug_error("native photo pause unavailable", &error);
     }
-    let config = match PhotoConfig::read(&package.join(CONFIG)) {
+    let config = match config {
         Ok(config) => config,
         Err(error) => {
             debug_error("VR photo settings unavailable", &error);
