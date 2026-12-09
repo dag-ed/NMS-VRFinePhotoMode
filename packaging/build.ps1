@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Cargo = 'cargo',
     [switch]$Offline,
     [switch]$Asi
@@ -32,7 +32,8 @@ try {
     $zipName = if ($Asi) { 'NMSVR_FinePhotoMode_ASI' } else { $name }
     $moduleName = if ($Asi) { 'photo-plugin.asi' } else { 'photo-proxy.dll' }
     $checksumName = if ($Asi) { 'photo-plugin.sha256' } else { 'photo-proxy.sha256' }
-    $guide = if ($Asi) { 'docs/user/install-asi.md' } else { 'docs/user/install.md' }
+    $guide = if ($Asi) { 'install-asi' } else { 'install' }
+    $userDocs = @("$guide.md", "$guide.en.md", 'Photo-Settings.md', 'Photo-Settings.en.md')
     $package = Join-Path $staging $name
     $licenses = Join-Path $package 'licenses'
     New-Item -ItemType Directory -Path $licenses, (Join-Path $package 'vr_photo') -Force | Out-Null
@@ -42,9 +43,17 @@ try {
     Copy-Item -LiteralPath $module -Destination (Join-Path $package $moduleName)
     Set-Content -LiteralPath (Join-Path $package $checksumName) -Value $moduleHash -Encoding ascii
     Copy-Item -LiteralPath (Join-Path $output 'prepare_renderer.exe') -Destination (Join-Path $package 'SetupPhoto.exe')
-    Copy-Item -LiteralPath $guide -Destination (Join-Path $package 'README.md')
+    @"
+# No Man’s Sky VR Photo Mode
+
+- [Installation guide]($guide.en.md) · [Controls and settings](Photo-Settings.en.md)
+- [導入ガイド]($guide.md) · [操作と設定](Photo-Settings.md)
+"@ | Set-Content -LiteralPath (Join-Path $package 'README.md') -Encoding UTF8
+    foreach ($doc in $userDocs) {
+        Copy-Item -LiteralPath (Join-Path 'docs/user' $doc) -Destination $package
+    }
     Copy-Item -LiteralPath 'packaging/Install.cmd' -Destination (Join-Path $package 'Install.cmd')
-    Copy-Item -LiteralPath 'LICENSE','docs/user/Photo-Settings.md' -Destination $package
+    Copy-Item -LiteralPath 'LICENSE' -Destination $package
     Copy-Item -LiteralPath 'packaging/photo_settings.json' -Destination (Join-Path $package 'vr_photo/photo_settings.json')
 
     $dependencies = @($metadata.packages | Where-Object source | Sort-Object name,version)
@@ -83,7 +92,8 @@ try {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($staging, $temporaryZip)
     $archive = [System.IO.Compression.ZipFile]::OpenRead($temporaryZip)
     try {
-        foreach ($file in $moduleName,$checksumName,'SetupPhoto.exe','Install.cmd','README.md','Photo-Settings.md','vr_photo/photo_settings.json','LICENSE') {
+        $requiredFiles = @($moduleName, $checksumName, 'SetupPhoto.exe', 'Install.cmd', 'README.md', 'vr_photo/photo_settings.json', 'LICENSE') + $userDocs
+        foreach ($file in $requiredFiles) {
             if (!$archive.GetEntry("$name/$file")) { throw "ZIP entry missing: $file" }
         }
         $checksumReader = [System.IO.StreamReader]::new(

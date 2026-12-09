@@ -1,5 +1,7 @@
 # No Man’s Sky VR Photo Mode ASI版の導入
 
+[English](install-asi.en.md)
+
 Windows Steam版7.16（内部ビルド187408）が対象です。確認したローダーは、ゲーム起動時にプラグインを初期化する Ultimate ASI Loader v10.0.5のx64版です。撮影MODのDLL版とASI版は、同じゲーム環境で片方を選んでください。 [Ultimate ASI Loader v10.0.5](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/tag/v10.0.5)
 
 ## ゲームが更新されたとき
