@@ -105,7 +105,33 @@ impl PhotoConfig {
     }
 
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
-        let config: Self = decode(&fs::read_to_string(path)?)?;
+        Self::parse(&fs::read_to_string(path)?)
+    }
+
+    pub(crate) fn read_for_startup(path: &Path) -> (bool, io::Result<Self>) {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse_for_startup(&text),
+            Err(error) => (enabled(), Err(error)),
+        }
+    }
+
+    fn parse_for_startup(text: &str) -> (bool, io::Result<Self>) {
+        let config = Self::parse(text);
+        // An invalid capture setting should not change the independent pause feature.
+        let pause = config.as_ref().map_or_else(
+            |_| {
+                decode::<serde_json::Value>(text)
+                    .ok()
+                    .and_then(|document| document.get("enable_photo_pause")?.as_bool())
+                    .unwrap_or_else(enabled)
+            },
+            |config| config.enable_photo_pause,
+        );
+        (pause, config)
+    }
+
+    fn parse(text: &str) -> io::Result<Self> {
+        let config: Self = decode(text)?;
         config.custom_size()?;
         validated_fov(config.vertical_fov)?;
         Ok(config)
@@ -300,6 +326,27 @@ mod tests {
                     .enable_photo_pause,
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn photo_pause_at_startup_survives_invalid_capture_settings() {
+        for (document, expected) in [
+            (r#"{"width":800,"height":600,"vertical_fov":151}"#, true),
+            (
+                r#"{"width":800,"height":600,"vertical_fov":151,"enable_photo_pause":true}"#,
+                true,
+            ),
+            (
+                r#"{"width":800,"height":600,"vertical_fov":151,"enable_photo_pause":false}"#,
+                false,
+            ),
+            (r#"{"width":"invalid","enable_photo_pause":false}"#, false),
+            ("{", true),
+        ] {
+            let (pause, config) = PhotoConfig::parse_for_startup(document);
+            assert_eq!(pause, expected);
+            assert!(config.is_err());
         }
     }
 
