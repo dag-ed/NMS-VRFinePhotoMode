@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Cargo = 'cargo',
     [switch]$Offline,
     [switch]$Asi
