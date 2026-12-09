@@ -50,7 +50,6 @@ struct Job {
     id: PreviewId,
     scene: usize,
     texture: usize,
-    pose: Pose,
     slot: Option<QueueSlot>,
     recovering: bool,
 }
@@ -365,7 +364,6 @@ impl Capture {
             return None;
         }
         let preview = &mut state.preview;
-        let pose = view.pose;
         let id = preview.schedule.start(now, view)?;
         if preview
             .draw
@@ -379,7 +377,6 @@ impl Capture {
             id,
             scene,
             texture,
-            pose,
             slot: None,
             recovering: false,
         });
@@ -475,7 +472,9 @@ impl Capture {
             return None;
         }
         let options = preview.draw.effects(job.scene, job.texture)?;
-        let pose = job.pose;
+        // Sampled poses are only for scheduling. Use the camera prepared by
+        // the shutter for this render, including any intervening update.
+        let pose = adjusted_pose(view.pose, options)?;
         let fov = options.fov;
         let draw = DrawPlan {
             source: view.pipeline,
@@ -654,7 +653,6 @@ mod tests {
             id,
             scene: 5,
             texture: 9,
-            pose,
             slot: None,
             recovering: false,
         });
