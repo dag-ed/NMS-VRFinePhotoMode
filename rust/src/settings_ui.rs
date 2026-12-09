@@ -235,12 +235,11 @@ impl Menu {
     fn restart_required(&self, config: PhotoConfig) -> io::Result<bool> {
         Ok(
             config.effective_size(&self.executable)? != self.applied.size
+                || config.enable_photo_pause != self.applied.enable_photo_pause
                 || config.enable_vr_chest_armour != self.applied.enable_vr_chest_armour
-                || config.enable_photo_shortcut != self.applied.enable_photo_shortcut,
+                || config.enable_photo_shortcut != self.applied.enable_photo_shortcut
+                || config.photo_shortcut_binding != self.applied.photo_shortcut_binding,
         )
-        .map(|restart| {
-            restart || config.photo_shortcut_binding != self.applied.photo_shortcut_binding
-        })
     }
 
     fn apply(&self, draft: &Draft) -> io::Result<bool> {
@@ -320,6 +319,15 @@ impl Menu {
                 c"Save the address and galaxy when the photo menu is visible.",
                 config.options.include_glyphs,
                 saved.options.include_glyphs,
+            )
+        };
+        config.enable_photo_pause = unsafe {
+            self.toggle(
+                builder,
+                c"Pause time in Photo Mode",
+                c"Pause when the game allows it. Changes require a game restart.",
+                config.enable_photo_pause,
+                saved.enable_photo_pause,
             )
         };
         config.enable_vr_chest_armour = unsafe {
@@ -643,6 +651,65 @@ mod tests {
             draft.edited.height = 8192;
             assert!(menu.apply(&draft).is_err());
             assert_eq!(fs::read(&path)?, latest);
+            Ok(())
+        })();
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(directory);
+        result
+    }
+
+    #[test]
+    fn photo_pause_apply_and_discard_respect_the_running_setting() -> io::Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("nmsvr-pause-setting-{}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let path = directory.join("photo_settings.json");
+        let result = (|| {
+            let legacy = r#"{"width":800,"height":600,"vertical_fov":60}"#;
+            fs::write(&path, legacy)?;
+            let executable = directory.join("NMS.exe");
+            let mut session = Settings::load(&path, &executable, None)?;
+            let initial = PhotoConfig::read(&path)?;
+            let mut menu = Menu {
+                base: 0,
+                path: path.clone(),
+                executable,
+                applied: session,
+                defaults: initial,
+                title: CString::default(),
+                draft: Mutex::new(DraftState::default()),
+            };
+            assert!(session.enable_photo_pause);
+            assert!(!menu.restart_required(initial)?);
+
+            let mut editing = DraftState::Editing(Draft::new(initial));
+            let draft = editing
+                .get_or_load(Instant::now(), || unreachable!())
+                .unwrap();
+            draft.edited.enable_photo_pause = false;
+            assert_ne!(draft.saved, draft.edited);
+            editing = DraftState::Empty; // Same discard path as the stock footer.
+            let draft = editing
+                .get_or_load(Instant::now(), || Ok(Draft::new(PhotoConfig::read(&path)?)))
+                .unwrap();
+            assert!(draft.edited.enable_photo_pause);
+            assert_eq!(fs::read_to_string(&path)?, legacy);
+
+            draft.edited.enable_photo_pause = false;
+            assert!(menu.apply(draft)?);
+            session.reload_photo_defaults(&path)?;
+            assert!(session.enable_photo_pause);
+            let saved = PhotoConfig::read(&path)?;
+            assert!(!saved.enable_photo_pause);
+            assert!(menu.restart_required(saved)?);
+            menu.applied = Settings::load(&path, &menu.executable, None)?;
+            assert!(!menu.applied.enable_photo_pause);
+            assert!(!menu.restart_required(saved)?);
+
+            let mut reset = Draft::new(saved);
+            reset.edited = menu.defaults;
+            assert!(menu.apply(&reset)?);
+            assert!(PhotoConfig::read(&path)?.enable_photo_pause);
             Ok(())
         })();
         let _ = fs::remove_file(&path);

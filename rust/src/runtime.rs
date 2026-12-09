@@ -67,10 +67,6 @@ pub(crate) fn install(game: &VerifiedGame, executable: &Path) {
         debug_error("VR photo runtime unavailable", &error);
         return;
     }
-    let base = game.base();
-    if let Err(error) = unsafe { pause::install(base as *mut u8) } {
-        debug_error("native photo pause unavailable", &error);
-    }
     let config = match PhotoConfig::read(&package.join(CONFIG)) {
         Ok(config) => config,
         Err(error) => {
@@ -78,6 +74,10 @@ pub(crate) fn install(game: &VerifiedGame, executable: &Path) {
             return;
         }
     };
+    let base = game.base();
+    if let Err(error) = unsafe { pause::install(base as *mut u8, config.enable_photo_pause) } {
+        debug_error("native photo pause unavailable", &error);
+    }
     if config.enable_vr_chest_armour
         && let Err(error) = unsafe { armour::install(base as *mut u8) }
     {

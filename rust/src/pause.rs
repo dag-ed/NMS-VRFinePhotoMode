@@ -30,9 +30,9 @@ fn needs_change(mut decision: [u8; DECISION_SIZE], expected: [u8; 32]) -> io::Re
     Ok(distance == STOCK_DISTANCE)
 }
 
-/// The caller must verify the executable and keep its mapped image alive through this call.
-pub(crate) unsafe fn install(image: *mut u8) -> io::Result<bool> {
-    if !needs_change(read_decision(image)?, STOCK_DIGEST)? {
+/// When enabled, the caller must verify the executable and keep its mapped image alive.
+pub(crate) unsafe fn install(image: *mut u8, enabled: bool) -> io::Result<bool> {
+    if !enabled || !needs_change(read_decision(image)?, STOCK_DIGEST)? {
         return Ok(false);
     }
 
@@ -85,6 +85,12 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
     #[test]
+    fn disabled_pause_skips_the_native_decision() {
+        // The disabled path works without mapping or reading the executable.
+        assert!(!unsafe { install(null_mut(), false) }.unwrap());
+    }
+
+    #[test]
     fn validates_original_and_already_applied_decisions() {
         let mut decision = [1u8; DECISION_SIZE];
         decision[VR_SKIP_DISTANCE] = STOCK_DISTANCE;
@@ -121,8 +127,10 @@ mod tests {
         let mapped = image.0.cast();
         let mut expected = read_decision(mapped).unwrap();
         assert_eq!(expected[VR_SKIP_DISTANCE], STOCK_DISTANCE);
-        assert!(unsafe { install(mapped) }.unwrap());
-        assert!(!unsafe { install(mapped) }.unwrap());
+        assert!(!unsafe { install(mapped, false) }.unwrap());
+        assert_eq!(read_decision(mapped).unwrap(), expected);
+        assert!(unsafe { install(mapped, true) }.unwrap());
+        assert!(!unsafe { install(mapped, true) }.unwrap());
         expected[VR_SKIP_DISTANCE] = 0;
         let actual = read_decision(mapped).unwrap();
         assert_eq!(actual, expected);

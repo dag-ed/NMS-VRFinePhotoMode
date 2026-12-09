@@ -91,6 +91,8 @@ pub(crate) struct PhotoConfig {
     pub enable_photo_shortcut: bool,
     #[serde(default = "enabled")]
     pub enable_vr_chest_armour: bool,
+    #[serde(default = "enabled")]
+    pub enable_photo_pause: bool,
     #[serde(flatten)]
     pub options: PhotoOptions,
     #[serde(default)]
@@ -162,6 +164,7 @@ pub struct Settings {
     pub vertical_fov: f32,
     pub enable_photo_shortcut: bool,
     pub enable_vr_chest_armour: bool,
+    pub enable_photo_pause: bool,
     pub options: PhotoOptions,
     pub photo_shortcut_binding: ShortcutBinding,
 }
@@ -201,6 +204,7 @@ impl Settings {
             vertical_fov,
             enable_photo_shortcut: raw.enable_photo_shortcut,
             enable_vr_chest_armour: raw.enable_vr_chest_armour,
+            enable_photo_pause: raw.enable_photo_pause,
             options: raw.options,
             photo_shortcut_binding: raw.photo_shortcut_binding,
         })
@@ -276,6 +280,28 @@ mod tests {
     use super::*;
 
     const STOCK: &str = include_str!("../../packaging/photo_settings.json");
+
+    #[test]
+    fn photo_pause_defaults_to_enabled_and_accepts_an_explicit_override() {
+        let defaults: serde_json::Value = decode(STOCK).unwrap();
+        assert_eq!(defaults["enable_photo_pause"], true);
+
+        for (suffix, expected) in [
+            ("", true),
+            (r#","enable_photo_pause":true"#, true),
+            (r#","enable_photo_pause":false"#, false),
+        ] {
+            let document = format!(r#"{{"width":800,"height":600,"vertical_fov":60{suffix}}}"#);
+            let config: PhotoConfig = decode(&document).unwrap();
+            assert_eq!(config.enable_photo_pause, expected);
+            assert_eq!(
+                Settings::resolve(config, None, || panic!("custom resolution"))
+                    .unwrap()
+                    .enable_photo_pause,
+                expected
+            );
+        }
+    }
 
     #[test]
     fn default_uses_desktop_and_prepared_size_overrides_it() {
